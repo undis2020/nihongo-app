@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.2';
+const APP_VERSION = '0.3';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -183,43 +183,86 @@ const REC_ERRORS = {
   'language-not-supported': '일본어 인식을 지원하지 않아요',
 };
 
-function listen(targets, onResult) {
+// 음성 인식
+// 아이폰에서는 한 글자만 듣고 "최종 결과"로 끝내 버리는 경우가 있어서,
+// 계속 듣기(continuous)로 받다가 말이 1.5초 멈추거나, 정답과 맞거나, 버튼을 다시 누르면 끝내요.
+let listenSeq = 0;
+function stopListening() { if (recognizer && recognizing) { try { recognizer.stop(); } catch (e) {} } }
+
+async function listen(targets, onResult) {
   if (!Recognition) return false;
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
   if (mediaRec && mediaRec.state === 'recording') mediaRec.stop();
-  let finished = false, timer = null;
-  const finish = r => { if (finished) return; finished = true; clearTimeout(timer); recognizing = false; onResult(r); };
+  const seq = ++listenSeq;
+
+  // 이전 인식이 아직 안 끝났으면 완전히 끝날 때까지 기다려요 (연속으로 켜면 두 번째부터 안 되는 문제 방지)
+  if (recognizer && recognizing) {
+    const old = recognizer;
+    await new Promise(res => {
+      const t = setTimeout(res, 700);
+      old.addEventListener('end', () => { clearTimeout(t); res(); }, { once: true });
+      try { old.abort(); } catch (e) { clearTimeout(t); res(); }
+    });
+    recognizing = false;
+  }
+  if (seq !== listenSeq) return true;
+
+  const goal = targets.map(normalize).filter(Boolean);
+  const matches = cands => cands.some(a => {
+    const n = normalize(a);
+    return n && goal.some(t => n === t || n.includes(t) || (n.length > 1 && t.includes(n) && n.length >= t.length * 0.7));
+  });
+
+  let text = '', alts = [], finished = false, silenceTimer = null, maxTimer = null;
+  const finish = r => {
+    if (finished) return;
+    finished = true; clearTimeout(silenceTimer); clearTimeout(maxTimer);
+    onResult(r);
+  };
+
   try {
-    if (recognizer) { try { recognizer.abort(); } catch (e) {} }
-    recognizer = new Recognition();
-    recognizer.lang = 'ja-JP';
-    recognizer.continuous = false;
-    recognizer.interimResults = true;
-    recognizer.maxAlternatives = 5;
-    let latest = '';
-    recognizer.onstart = () => { recognizing = true; dlog('인식 시작'); };
-    recognizer.onresult = e => {
-      const res = e.results[e.results.length - 1];
-      const alts = Array.from(res).map(a => a.transcript);
-      latest = alts[0] || latest;
-      dlog('인식 결과' + (res.isFinal ? '(최종)' : '') + ': ' + latest);
-      if (!res.isFinal) { onResult({ interim: latest }); return; }
-      const goal = targets.map(normalize).filter(Boolean);
-      const ok = alts.some(a => { const n = normalize(a); return goal.some(t => n === t || n.includes(t) || (n.length > 1 && t.includes(n) && n.length >= t.length * 0.7)); });
-      finish({ text: latest, ok });
-      try { recognizer.stop(); } catch (err) {}
+    const r = new Recognition();
+    recognizer = r;
+    r.lang = 'ja-JP';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 5;
+    r.onstart = () => dlog('인식 시작');
+    r.onresult = e => {
+      if (r !== recognizer || finished) return;
+      const parts = Array.from(e.results).map(x => x[0].transcript);
+      // 아이폰은 결과를 누적해서 주기도 하고 나눠서 주기도 해서 두 경우 모두 처리
+      text = parts.reduce((acc, p) => (p.startsWith(acc) ? p : acc.endsWith(p) ? acc : acc + p), '');
+      alts = Array.from(e.results[e.results.length - 1]).map(a => a.transcript);
+      dlog('들림: ' + text);
+      if (matches([text, ...alts])) {
+        finish({ text, ok: true });
+        try { r.stop(); } catch (err) {}
+        return;
+      }
+      onResult({ interim: text });
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => { try { r.stop(); } catch (err) {} }, 1500);
     };
-    recognizer.onerror = e => { dlog('인식 오류: ' + e.error); finish({ error: e.error, message: REC_ERRORS[e.error] || e.error }); };
-    recognizer.onend = () => { dlog('인식 끝'); recognizing = false; finish(latest ? { text: latest, ok: false } : { error: 'no-speech', message: REC_ERRORS['no-speech'] }); };
-    recognizer.start();
+    r.onerror = e => {
+      dlog('인식 오류: ' + e.error);
+      if (e.error === 'aborted' || (e.error === 'no-speech' && text)) return;
+      finish({ error: e.error, message: REC_ERRORS[e.error] || e.error });
+    };
+    r.onend = () => {
+      dlog('인식 끝');
+      if (r === recognizer) recognizing = false;
+      finish(text ? { text, ok: matches([text, ...alts]) } : { error: 'no-speech', message: REC_ERRORS['no-speech'] });
+    };
+    r.start();
     recognizing = true;
-    timer = setTimeout(() => { try { recognizer.stop(); } catch (e) {} }, 8000);
-    return true;
+    maxTimer = setTimeout(() => { try { r.stop(); } catch (e) {} }, 10000);
   } catch (e) {
     dlog('인식 시작 실패: ' + e);
+    recognizing = false;
     finish({ error: 'start', message: '음성 인식을 시작하지 못했어요' });
-    return true;
   }
+  return true;
 }
 
 function pickRecMime() {
@@ -453,11 +496,13 @@ function renderStudy(deck, mode) {
     const heard = document.getElementById('heard');
     const mic = document.getElementById('mic');
     if (mic) mic.onclick = () => {
-      mic.classList.add('on'); heard.className = 'heard'; heard.textContent = '듣고 있어요… 말해 보세요';
+      if (recognizing) { stopListening(); return; } // 다시 누르면 듣기 끝
+      mic.classList.add('on'); mic.textContent = '⏹ 그만 듣기';
+      heard.className = 'heard'; heard.textContent = '듣고 있어요… 말해 보세요';
       const targets = [c.front, c.reading, c.speak].filter(t => t && /[぀-ヿ一-龯]/.test(t));
       listen(targets, r => {
         if (r.interim) { heard.textContent = '… ' + r.interim; return; }
-        mic.classList.remove('on');
+        mic.classList.remove('on'); mic.textContent = '🎤 말해보기';
         if (r.error) { heard.className = 'heard ng'; heard.textContent = r.message; return; }
         heard.className = 'heard ' + (r.ok ? 'ok' : 'ng');
         heard.textContent = (r.ok ? '✓ 좋아요! ' : '들린 말: ') + r.text;
