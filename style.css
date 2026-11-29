@@ -1,0 +1,167 @@
+:root {
+  --bg: #f6f3ef;
+  --surface: #ffffff;
+  --text: #1f1d1b;
+  --muted: #77716b;
+  --line: #e6e0d9;
+  --accent: #d6455d;
+  --accent-soft: #fbe6ea;
+  --good: #2f8f5b;
+  --mid: #c98a1b;
+  --bad: #c9473a;
+  --radius: 16px;
+  --jp: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161514;
+    --surface: #23211f;
+    --text: #f2eee9;
+    --muted: #a39c94;
+    --line: #36322e;
+    --accent: #f06b81;
+    --accent-soft: #3a2228;
+    --good: #5cc28a;
+    --mid: #e0a640;
+    --bad: #ea6b5e;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", var(--jp), sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  min-height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+.jp { font-family: var(--jp); }
+
+.top {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  padding: calc(env(safe-area-inset-top) + 8px) 16px 8px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.top h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 700; }
+.icon-btn {
+  width: 40px; height: 40px; border-radius: 12px; border: 0;
+  background: transparent; font-size: 24px; line-height: 1;
+}
+.icon-btn:active { background: var(--line); }
+
+main { padding: 8px 16px 32px; max-width: 640px; margin: 0 auto; }
+
+/* 홈 */
+.summary {
+  display: flex; gap: 10px; margin-bottom: 16px;
+}
+.summary .stat {
+  flex: 1; background: var(--surface); border-radius: var(--radius);
+  padding: 12px; text-align: center; border: 1px solid var(--line);
+}
+.stat b { display: block; font-size: 24px; }
+.stat span { font-size: 13px; color: var(--muted); }
+
+.deck {
+  display: flex; align-items: center; gap: 14px; width: 100%;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px; margin-bottom: 10px; text-align: left;
+}
+.deck:active { transform: scale(0.99); }
+.deck .badge {
+  width: 52px; height: 52px; flex: none; border-radius: 14px;
+  display: grid; place-items: center; font-size: 26px;
+  background: var(--accent-soft); color: var(--accent); font-family: var(--jp);
+}
+.deck .info { flex: 1; min-width: 0; }
+.deck .name { font-weight: 700; font-size: 17px; }
+.deck .desc { color: var(--muted); font-size: 13px; }
+.bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--good); border-radius: 3px; }
+.deck .due { text-align: right; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.deck .due b { color: var(--accent); font-size: 16px; }
+
+/* 덱 화면 */
+.panel {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px; margin-bottom: 12px;
+}
+.btn {
+  display: block; width: 100%; border: 0; border-radius: 14px;
+  padding: 14px; font-weight: 700; font-size: 17px; margin-top: 10px;
+  background: var(--line);
+}
+.btn.primary { background: var(--accent); color: #fff; }
+.btn:disabled { opacity: .45; }
+.row { display: flex; gap: 8px; }
+.row > * { flex: 1; }
+.muted { color: var(--muted); font-size: 14px; }
+
+.list-item {
+  display: flex; gap: 12px; align-items: baseline;
+  padding: 10px 0; border-bottom: 1px solid var(--line);
+}
+.list-item:last-child { border-bottom: 0; }
+.list-item .f { font-size: 20px; min-width: 64px; font-family: var(--jp); }
+.list-item .m { flex: 1; font-size: 14px; }
+.list-item .m small { display: block; color: var(--muted); }
+.list-item .lv { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.group-title { margin: 14px 0 0; font-size: 13px; color: var(--accent); font-weight: 700; }
+
+/* 카드 */
+.progress { display: flex; justify-content: space-between; color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 22px;
+  min-height: 340px; padding: 24px 20px; text-align: center;
+  display: flex; flex-direction: column; justify-content: center; gap: 10px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.06);
+}
+.card .front { font-family: var(--jp); font-size: 44px; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere; }
+.card .front.long { font-size: 30px; }
+.card .front.ko { font-family: inherit; font-size: 30px; }
+.card .hint { color: var(--muted); font-size: 14px; }
+.card .reading { font-size: 20px; color: var(--accent); font-family: var(--jp); }
+.card .meaning { font-size: 22px; font-weight: 700; }
+.card .note { font-size: 14px; color: var(--muted); }
+.card .ex {
+  margin-top: 6px; padding: 12px; background: var(--bg); border-radius: 12px; text-align: left;
+}
+.card .ex .jp { font-size: 18px; }
+.card .ex small { color: var(--muted); display: block; }
+.tools { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+.tool {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 999px;
+  padding: 10px 16px; font-size: 15px;
+}
+.tool:active, .tool.on { background: var(--accent-soft); border-color: var(--accent); }
+.heard { min-height: 24px; font-size: 15px; text-align: center; margin-top: 8px; }
+.heard.ok { color: var(--good); }
+.heard.ng { color: var(--bad); }
+
+.rate { display: flex; gap: 8px; margin-top: 14px; }
+.rate button {
+  flex: 1; border: 0; border-radius: 14px; padding: 14px 4px; color: #fff; font-weight: 700;
+}
+.rate small { display: block; font-weight: 400; font-size: 12px; opacity: .9; }
+.rate .r0 { background: var(--bad); }
+.rate .r1 { background: var(--mid); }
+.rate .r2 { background: var(--good); }
+
+/* 설정 */
+label.field { display: block; margin-bottom: 16px; }
+label.field span { display: block; font-weight: 700; margin-bottom: 6px; }
+select, input[type=range] { width: 100%; font: inherit; }
+select { padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.toast {
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom));
+  transform: translateX(-50%); background: var(--text); color: var(--bg);
+  padding: 10px 18px; border-radius: 999px; font-size: 14px; z-index: 20;
+}
+.done { text-align: center; padding: 40px 0; }
+.done .big { font-size: 56px; }
