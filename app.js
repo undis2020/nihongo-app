@@ -1,4 +1,5 @@
 'use strict';
+const APP_VERSION = '0.2';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -85,29 +86,85 @@ function grade(card, deckId, g) {
 }
 
 // ================= 소리 (듣기) =================
+// 아이폰 사파리 주의점:
+//  - 소리는 사용자가 화면을 누른 순간에 처음 한 번 재생해야 그 뒤로도 재생돼요 (unlockAudio).
+//  - cancel() 직후 바로 speak()하면 무시되는 경우가 있어 약간 늦춰서 재생해요.
+//  - 마이크를 쓰는 동안에는 소리가 작게(수화기 쪽으로) 나올 수 있어서, 마이크를 다 쓴 뒤에 재생해요.
+const synth = window.speechSynthesis || null;
+const diagLog = [];
+function dlog(msg) {
+  const t = new Date().toTimeString().slice(0, 8);
+  diagLog.push(t + ' ' + msg);
+  if (diagLog.length > 40) diagLog.shift();
+  const el = document.getElementById('diagLog');
+  if (el) el.textContent = diagLog.join('\n');
+}
+
 let jaVoice = null;
 function pickVoice() {
-  if (!('speechSynthesis' in window)) return;
-  const voices = speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang));
-  jaVoice = voices.find(v => /kyoko|otoya|o-ren|hattori/i.test(v.name)) || voices[0] || null;
+  if (!synth) return null;
+  const voices = synth.getVoices().filter(v => /^ja/i.test(v.lang));
+  jaVoice = voices.find(v => /kyoko|otoya|o-ren|hattori/i.test(v.name) && v.localService) ||
+            voices.find(v => v.localService) || voices[0] || null;
+  return jaVoice;
 }
-if ('speechSynthesis' in window) {
+if (synth) {
   pickVoice();
-  speechSynthesis.onvoiceschanged = pickVoice;
+  if ('onvoiceschanged' in synth) synth.addEventListener('voiceschanged', pickVoice);
 }
+
+let audioUnlocked = false;
+function unlockAudio() {
+  if (audioUnlocked || !synth) return;
+  audioUnlocked = true;
+  try {
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0; u.lang = 'ja-JP';
+    synth.speak(u);
+  } catch (e) {}
+}
+['touchend', 'click'].forEach(ev => document.addEventListener(ev, unlockAudio, { capture: true, passive: true }));
+
+let speakTimer = null;
 function speak(text, rate) {
-  if (!('speechSynthesis' in window)) { toast('이 기기에서는 음성 읽기를 지원하지 않아요'); return; }
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'ja-JP';
-  if (jaVoice) u.voice = jaVoice;
-  u.rate = rate || state.settings.rate;
-  speechSynthesis.speak(u);
+  if (!synth) { toast('이 기기에서는 음성 읽기를 지원하지 않아요'); dlog('듣기: 지원 안 함'); return; }
+  if (!text) return;
+  if (micBusy()) stopMic();
+  const busy = synth.speaking || synth.pending;
+  if (busy) synth.cancel();
+  clearTimeout(speakTimer);
+  const run = () => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ja-JP';
+    const v = jaVoice || pickVoice();
+    if (v) u.voice = v;
+    u.rate = rate || state.settings.rate;
+    u.volume = 1;
+    u.onstart = () => dlog('듣기 시작: ' + text.slice(0, 12));
+    u.onend = () => dlog('듣기 끝');
+    u.onerror = e => {
+      dlog('듣기 오류: ' + e.error);
+      if (e.error !== 'interrupted' && e.error !== 'canceled') toast('소리 재생 실패 (' + e.error + ')');
+    };
+    synth.speak(u);
+    if (synth.paused) synth.resume();
+  };
+  // 아이폰에서 cancel 직후 speak가 무시되는 문제 회피
+  if (busy) speakTimer = setTimeout(run, 120); else run();
 }
 
 // ================= 말하기 (음성 인식 / 녹음) =================
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognizer = null;
+let recognizer = null, recognizing = false;
+let mediaRec = null, recStream = null, recChunks = [], lastRecUrl = null;
+const playback = new Audio();
+playback.setAttribute('playsinline', '');
+
+function micBusy() { return recognizing || (mediaRec && mediaRec.state === 'recording'); }
+function stopMic() {
+  if (recognizer && recognizing) { try { recognizer.abort(); } catch (e) {} }
+  if (mediaRec && mediaRec.state === 'recording') { try { mediaRec.stop(); } catch (e) {} }
+}
 
 function normalize(s) {
   return (s || '')
@@ -116,52 +173,99 @@ function normalize(s) {
     .toLowerCase();
 }
 
+const REC_ERRORS = {
+  'not-allowed': '마이크/음성 인식 권한이 꺼져 있어요',
+  'service-not-allowed': '아이폰 설정에서 Siri 또는 받아쓰기를 켜야 해요',
+  'no-speech': '목소리가 들리지 않았어요',
+  'audio-capture': '마이크를 쓸 수 없어요 (다른 앱이 사용 중일 수 있어요)',
+  'network': '인터넷 연결이 필요해요',
+  'aborted': '중단됐어요',
+  'language-not-supported': '일본어 인식을 지원하지 않아요',
+};
+
 function listen(targets, onResult) {
   if (!Recognition) return false;
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
+  if (mediaRec && mediaRec.state === 'recording') mediaRec.stop();
+  let finished = false, timer = null;
+  const finish = r => { if (finished) return; finished = true; clearTimeout(timer); recognizing = false; onResult(r); };
   try {
-    if (recognizer) recognizer.abort();
+    if (recognizer) { try { recognizer.abort(); } catch (e) {} }
     recognizer = new Recognition();
     recognizer.lang = 'ja-JP';
-    recognizer.interimResults = false;
+    recognizer.continuous = false;
+    recognizer.interimResults = true;
     recognizer.maxAlternatives = 5;
+    let latest = '';
+    recognizer.onstart = () => { recognizing = true; dlog('인식 시작'); };
     recognizer.onresult = e => {
-      const alts = Array.from(e.results[0]).map(a => a.transcript);
+      const res = e.results[e.results.length - 1];
+      const alts = Array.from(res).map(a => a.transcript);
+      latest = alts[0] || latest;
+      dlog('인식 결과' + (res.isFinal ? '(최종)' : '') + ': ' + latest);
+      if (!res.isFinal) { onResult({ interim: latest }); return; }
       const goal = targets.map(normalize).filter(Boolean);
       const ok = alts.some(a => { const n = normalize(a); return goal.some(t => n === t || n.includes(t) || (n.length > 1 && t.includes(n) && n.length >= t.length * 0.7)); });
-      onResult({ text: alts[0], ok });
+      finish({ text: latest, ok });
+      try { recognizer.stop(); } catch (err) {}
     };
-    recognizer.onerror = e => onResult({ error: e.error });
-    recognizer.onend = () => onResult({ end: true });
+    recognizer.onerror = e => { dlog('인식 오류: ' + e.error); finish({ error: e.error, message: REC_ERRORS[e.error] || e.error }); };
+    recognizer.onend = () => { dlog('인식 끝'); recognizing = false; finish(latest ? { text: latest, ok: false } : { error: 'no-speech', message: REC_ERRORS['no-speech'] }); };
     recognizer.start();
+    recognizing = true;
+    timer = setTimeout(() => { try { recognizer.stop(); } catch (e) {} }, 8000);
     return true;
   } catch (e) {
-    onResult({ error: String(e) });
+    dlog('인식 시작 실패: ' + e);
+    finish({ error: 'start', message: '음성 인식을 시작하지 못했어요' });
     return true;
   }
 }
 
-let mediaRec = null, recChunks = [], lastRecUrl = null;
-async function toggleRecord(btn, playBtn) {
+function pickRecMime() {
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+  return ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+}
+
+// onState: 'recording' | 'stopped' | 'error'
+async function toggleRecord(onState) {
   if (mediaRec && mediaRec.state === 'recording') { mediaRec.stop(); return; }
-  if (!navigator.mediaDevices || !window.MediaRecorder) { toast('이 기기에서는 녹음을 지원하지 않아요'); return; }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    recChunks = [];
-    mediaRec = new MediaRecorder(stream);
-    mediaRec.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
-    mediaRec.onstop = () => {
-      stream.getTracks().forEach(t => t.stop());
-      if (lastRecUrl) URL.revokeObjectURL(lastRecUrl);
-      lastRecUrl = URL.createObjectURL(new Blob(recChunks, { type: mediaRec.mimeType || 'audio/mp4' }));
-      btn.classList.remove('on'); btn.textContent = '⏺ 녹음';
-      playBtn.hidden = false;
-      new Audio(lastRecUrl).play().catch(() => {});
-    };
-    mediaRec.start();
-    btn.classList.add('on'); btn.textContent = '⏹ 멈추기';
-  } catch (e) {
-    toast('마이크 권한이 필요해요');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    toast('이 기기에서는 녹음을 지원하지 않아요'); dlog('녹음: 지원 안 함'); onState('error'); return;
   }
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
+  if (recognizing) stopMic();
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    recChunks = [];
+    const mime = pickRecMime();
+    mediaRec = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
+    mediaRec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    mediaRec.onstop = () => {
+      recStream.getTracks().forEach(t => t.stop());
+      recStream = null;
+      const blob = new Blob(recChunks, { type: mediaRec.mimeType || mime || 'audio/mp4' });
+      dlog('녹음 끝: ' + Math.round(blob.size / 1024) + 'KB, ' + blob.type);
+      if (lastRecUrl) URL.revokeObjectURL(lastRecUrl);
+      lastRecUrl = blob.size ? URL.createObjectURL(blob) : null;
+      if (!blob.size) toast('녹음된 소리가 없어요');
+      onState('stopped');
+    };
+    mediaRec.start(250);
+    dlog('녹음 시작 (' + (mediaRec.mimeType || mime || '기본 형식') + ')');
+    onState('recording');
+  } catch (e) {
+    dlog('녹음 오류: ' + e.name + ' ' + e.message);
+    toast(e.name === 'NotAllowedError' ? '마이크 권한이 필요해요' : '녹음을 시작하지 못했어요 (' + e.name + ')');
+    onState('error');
+  }
+}
+function playRecording() {
+  if (!lastRecUrl) { toast('먼저 녹음해 주세요'); return; }
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
+  playback.src = lastRecUrl;
+  playback.currentTime = 0;
+  playback.play().then(() => dlog('내 목소리 재생')).catch(e => { dlog('재생 오류: ' + e.name); toast('재생하지 못했어요 (' + e.name + ')'); });
 }
 
 // ================= 화면 =================
@@ -184,8 +288,8 @@ function toast(msg) {
 }
 
 function route() {
-  if (recognizer) { try { recognizer.abort(); } catch (e) {} }
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  stopMic();
+  if (synth) synth.cancel();
   const [, page, arg, mode] = (location.hash || '#/').split('/');
   if (page === 'deck' && deckById[arg]) return renderDeck(deckById[arg]);
   if (page === 'study' && deckById[arg]) return renderStudy(deckById[arg], mode || 'srs');
@@ -352,27 +456,31 @@ function renderStudy(deck, mode) {
       mic.classList.add('on'); heard.className = 'heard'; heard.textContent = '듣고 있어요… 말해 보세요';
       const targets = [c.front, c.reading, c.speak].filter(t => t && /[぀-ヿ一-龯]/.test(t));
       listen(targets, r => {
-        if (r.end) { mic.classList.remove('on'); if (heard.textContent.startsWith('듣고')) heard.textContent = '잘 못 들었어요. 다시 해 보세요'; return; }
-        if (r.error) {
-          mic.classList.remove('on');
-          heard.className = 'heard ng';
-          heard.textContent = r.error === 'not-allowed' ? '마이크·음성 인식 권한이 필요해요' : '인식하지 못했어요 (' + r.error + ')';
-          return;
-        }
+        if (r.interim) { heard.textContent = '… ' + r.interim; return; }
+        mic.classList.remove('on');
+        if (r.error) { heard.className = 'heard ng'; heard.textContent = r.message; return; }
         heard.className = 'heard ' + (r.ok ? 'ok' : 'ng');
         heard.textContent = (r.ok ? '✓ 좋아요! ' : '들린 말: ') + r.text;
       });
     };
     const rec = document.getElementById('rec'), play = document.getElementById('play');
-    rec.onclick = () => toggleRecord(rec, play);
-    play.onclick = () => { if (lastRecUrl) new Audio(lastRecUrl).play().catch(() => {}); };
-    if (lastRecUrl && flipped) play.hidden = false;
+    rec.onclick = () => toggleRecord(st => {
+      const r = document.getElementById('rec'), p = document.getElementById('play');
+      if (!r) return;
+      r.classList.toggle('on', st === 'recording');
+      r.textContent = st === 'recording' ? '⏹ 멈추기' : '⏺ 녹음';
+      if (p) p.hidden = !lastRecUrl;
+    });
+    play.onclick = playRecording;
+    if (mediaRec && mediaRec.state === 'recording') { rec.classList.add('on'); rec.textContent = '⏹ 멈추기'; }
+    play.hidden = !lastRecUrl;
 
     app.querySelectorAll('.rate button').forEach(b => b.onclick = () => {
       const g = +b.dataset.g;
       if (mode !== 'free') grade(c, deck.id, g);
       if (g === 0) queue.splice(Math.min(queue.length, 3), 0, c); // 모르는 카드는 조금 뒤에 다시
       else done++;
+      stopMic();
       if (lastRecUrl) { URL.revokeObjectURL(lastRecUrl); lastRecUrl = null; }
       next();
     });
@@ -409,7 +517,14 @@ function renderSettings() {
         <input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="${st.rate}"></label>
       <label class="field"><span>카드가 나오면 자동으로 읽어주기</span>
         <select id="auto"><option value="1" ${st.autoSpeak ? 'selected' : ''}>켜기</option><option value="0" ${!st.autoSpeak ? 'selected' : ''}>끄기</option></select></label>
-      <button class="btn" id="test">🔊 소리 테스트</button>
+    </div>
+    <div class="panel">
+      <b>소리·마이크 점검</b>
+      <p class="muted">문제가 있으면 아래 버튼을 차례로 눌러 보고, 이 화면을 캡처해서 보내 주세요.</p>
+      <div class="row"><button class="btn" id="tSpeak">🔊 듣기</button><button class="btn" id="tMic">🎤 인식</button></div>
+      <div class="row"><button class="btn" id="tRec">⏺ 녹음</button><button class="btn" id="tPlay">▶︎ 재생</button></div>
+      <pre id="diagInfo" class="diag"></pre>
+      <pre id="diagLog" class="diag"></pre>
     </div>
     <div class="panel">
       <b>기록 백업</b>
@@ -419,14 +534,23 @@ function renderSettings() {
       <input type="file" id="file" accept="application/json,.json" hidden>
       <button class="btn" id="reset" style="color:var(--bad)">기록 모두 지우기</button>
     </div>
-    <p class="muted">음성: ${jaVoice ? esc(jaVoice.name) : '기본 일본어 음성'} · 음성 인식: ${Recognition ? '사용 가능' : '이 환경에서는 사용 불가 (녹음은 가능)'}</p>`);
+    <p class="muted">버전 ${APP_VERSION}</p>`);
 
   const upd = () => save();
   document.getElementById('dir').onchange = e => { st.direction = e.target.value; upd(); };
   document.getElementById('npd').onchange = e => { st.newPerDay = +e.target.value; upd(); };
   document.getElementById('auto').onchange = e => { st.autoSpeak = e.target.value === '1'; upd(); };
   document.getElementById('rate').oninput = e => { st.rate = +e.target.value; document.getElementById('rv').textContent = st.rate; upd(); };
-  document.getElementById('test').onclick = () => speak('こんにちは。日本語の勉強、がんばりましょう。');
+  document.getElementById('tSpeak').onclick = () => speak('こんにちは。日本語の勉強、がんばりましょう。');
+  document.getElementById('tMic').onclick = () => {
+    if (!Recognition) { dlog('인식: 이 환경에서는 지원 안 함'); return; }
+    dlog('「こんにちは」라고 말해 보세요');
+    listen(['こんにちは'], r => { if (!r.interim) dlog(r.error ? '인식 실패: ' + r.message : '인식됨: ' + r.text + (r.ok ? ' ✓' : '')); });
+  };
+  const tRec = document.getElementById('tRec');
+  tRec.onclick = () => toggleRecord(st => { tRec.textContent = st === 'recording' ? '⏹ 멈추기' : '⏺ 녹음'; });
+  document.getElementById('tPlay').onclick = playRecording;
+  renderDiagInfo();
   document.getElementById('exp').onclick = exportData;
   const file = document.getElementById('file');
   document.getElementById('imp').onclick = () => file.click();
@@ -434,6 +558,21 @@ function renderSettings() {
   document.getElementById('reset').onclick = () => {
     if (confirm('정말 모든 공부 기록을 지울까요? 되돌릴 수 없어요.')) { state = defaultState(); save(); toast('기록을 지웠어요'); go('#/'); }
   };
+}
+
+function renderDiagInfo() {
+  const el = document.getElementById('diagInfo');
+  if (!el) return;
+  const ios = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join('.');
+  const voices = synth ? synth.getVoices().filter(v => /^ja/i.test(v.lang)) : [];
+  el.textContent = [
+    'iOS ' + (ios || '?') + ' · ' + (navigator.standalone || matchMedia('(display-mode: standalone)').matches ? '홈 화면 앱' : '사파리'),
+    '듣기(음성 읽기): ' + (synth ? '지원' : '지원 안 함'),
+    '일본어 음성: ' + (voices.length ? voices.map(v => v.name + (v.localService ? '' : '(온라인)')).join(', ') : '못 찾음') + (jaVoice ? ' → ' + jaVoice.name : ''),
+    '음성 인식: ' + (Recognition ? '지원' : '지원 안 함'),
+    '녹음: ' + (window.MediaRecorder && navigator.mediaDevices ? '지원 (' + (pickRecMime() || '기본 형식') + ')' : '지원 안 함'),
+  ].join('\n');
+  dlog('점검 화면 열림');
 }
 
 async function exportData() {
