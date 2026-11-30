@@ -1,6 +1,6 @@
 // 오프라인에서도 열리도록 파일을 저장해 두는 서비스 워커.
 // 인터넷이 되면 항상 최신 파일을 먼저 받아오고, 안 되면 저장해 둔 파일을 써요.
-const CACHE = 'nihongo-v3';
+const CACHE = 'nihongo-v4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'data.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 

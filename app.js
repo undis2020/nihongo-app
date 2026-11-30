@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.3';
+const APP_VERSION = '0.4';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -9,8 +9,9 @@ const INTERVALS = [0, 1, 3, 7, 14, 30, 60];
 
 const defaultState = () => ({
   cards: {},          // 카드 id → { box, due, right, wrong }
-  settings: { rate: 0.85, newPerDay: 10, direction: 'jp', autoSpeak: true },
-  today: { date: '', newCount: {} },
+  settings: { rate: 0.85, direction: 'jp', autoSpeak: true },
+  plan: null,         // { goal, pace, since }
+  dayLog: {},         // 일차(0부터) → 마친 날짜
   streak: { count: 0, last: '' },
 });
 
@@ -37,9 +38,6 @@ function todayStr() {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 function startOfToday() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
-function ensureToday() {
-  if (state.today.date !== todayStr()) state.today = { date: todayStr(), newCount: {} };
-}
 function markStudied() {
   const t = todayStr();
   if (state.streak.last === t) return;
@@ -51,30 +49,16 @@ function markStudied() {
 
 // ================= 카드 상태 =================
 const deckById = Object.fromEntries(DECKS.map(d => [d.id, d]));
+const cardById = {}, deckOfCard = {};
+for (const d of DECKS) for (const c of d.cards) { cardById[c.id] = c; deckOfCard[c.id] = d; }
 function cs(id) { return state.cards[id]; }
 function isDue(id) { const c = cs(id); return c && c.due <= Date.now(); }
 function isLearned(id) { const c = cs(id); return c && c.box >= 3; }
 
-function deckStats(deck) {
-  let due = 0, fresh = 0, learned = 0;
-  for (const c of deck.cards) {
-    const s = cs(c.id);
-    if (!s) fresh++;
-    else { if (s.due <= Date.now()) due++; if (s.box >= 3) learned++; }
-  }
-  ensureToday();
-  const newLeft = Math.max(0, state.settings.newPerDay - (state.today.newCount[deck.id] || 0));
-  return { due, fresh, learned, total: deck.cards.length, newToday: Math.min(newLeft, fresh) };
-}
-
 // 평가: 0=모름, 1=애매, 2=알아요
-function grade(card, deckId, g) {
+function grade(card, g) {
   const prev = cs(card.id);
   const s = prev ? { ...prev } : { box: 0, due: 0, right: 0, wrong: 0 };
-  if (!prev) {
-    ensureToday();
-    state.today.newCount[deckId] = (state.today.newCount[deckId] || 0) + 1;
-  }
   if (g === 0) { s.box = 0; s.wrong++; s.due = Date.now(); }
   else if (g === 1) { s.box = Math.max(1, s.box); s.right++; s.due = startOfToday() + INTERVALS[s.box] * DAY; }
   else { s.box = prev ? Math.min(INTERVALS.length - 1, s.box + 1) : 2; // 처음부터 아는 카드는 3일 뒤로
@@ -315,13 +299,18 @@ function playRecording() {
 const app = document.getElementById('app');
 const titleEl = document.getElementById('title');
 const backBtn = document.getElementById('backBtn');
-document.getElementById('settingsBtn').onclick = () => go('#/settings');
+const tabbar = document.getElementById('tabbar');
 backBtn.onclick = () => history.length > 1 ? history.back() : go('#/');
 
-function go(hash) { location.hash = hash; }
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function h(html) { app.innerHTML = html; window.scrollTo(0, 0); }
-function setTop(title, back) { titleEl.textContent = title; backBtn.hidden = !back; }
+function setTop(title, back, tab) {
+  titleEl.textContent = title; backBtn.hidden = !back;
+  tabbar.hidden = !tab;
+  document.body.classList.toggle('has-tabs', !!tab);
+  tabbar.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+}
 let toastTimer;
 function toast(msg) {
   let t = document.querySelector('.toast');
@@ -330,108 +319,324 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
 }
 
+// ---------- 계획 / 일차 계산 ----------
+let curCache = { key: '', days: [] };
+function curriculum() {
+  if (!state.plan) return [];
+  const key = state.plan.goal + '/' + state.plan.pace;
+  if (curCache.key !== key) curCache = { key, days: buildCurriculum(state.plan.goal, state.plan.pace) };
+  return curCache.days;
+}
+function dayDone(i) { return curriculum()[i].every(id => cs(id)); }
+function dayStarted(i) { return curriculum()[i].some(id => cs(id)); }
+function currentDayIndex() {
+  const days = curriculum();
+  const i = days.findIndex((d, k) => !dayDone(k));
+  return i === -1 ? days.length : i;
+}
+function doneTodayIndex() {
+  // 오늘 마친 일차 중 가장 마지막
+  const log = state.dayLog || {};
+  let found = -1;
+  for (const k in log) if (log[k] === todayStr() && +k > found && curriculum()[+k] && dayDone(+k)) found = +k;
+  return found;
+}
+function dueCards() { return Object.keys(state.cards).filter(id => isDue(id) && cardById[id]); }
+
+function daySummary(ids) {
+  const groups = [];
+  for (const id of ids) {
+    const d = deckOfCard[id];
+    let g = groups.find(x => x.deck === d);
+    if (!g) groups.push(g = { deck: d, cards: [] });
+    g.cards.push(cardById[id]);
+  }
+  return groups;
+}
+function summaryText(ids) {
+  return daySummary(ids).map(g => {
+    if (g.deck.id === 'hira' || g.deck.id === 'kata') {
+      const f = g.cards[0].front, l = g.cards[g.cards.length - 1].front;
+      return g.deck.name + ' ' + (f === l ? f : f + '~' + l);
+    }
+    return g.deck.name + ' ' + g.cards.length;
+  }).join(' · ');
+}
+function fmtDate(ds) { if (!ds) return ''; const [, m, d] = ds.split('-'); return (+m) + '/' + (+d); }
+
 function route() {
   stopMic();
   if (synth) synth.cancel();
-  const [, page, arg, mode] = (location.hash || '#/').split('/');
-  if (page === 'deck' && deckById[arg]) return renderDeck(deckById[arg]);
-  if (page === 'study' && deckById[arg]) return renderStudy(deckById[arg], mode || 'srs');
-  if (page === 'list' && deckById[arg]) return renderList(deckById[arg]);
+  const parts = (location.hash || '#/').slice(2).split('/');
+  const [page, a, b] = parts;
+  if (!state.plan && page !== 'setup' && page !== 'settings') return renderSetup(true);
+  if (page === 'setup') return renderSetup(false);
+  if (page === 'plan') return renderPlan();
+  if (page === 'day' && curriculum()[+a - 1]) return renderDay(+a - 1);
+  if (page === 'decks') return renderDecks();
+  if (page === 'deck' && deckById[a]) return renderDeck(deckById[a]);
+  if (page === 'list' && deckById[a]) return renderList(deckById[a]);
+  if (page === 'study') return startStudy(a, b, parts[3]);
   if (page === 'settings') return renderSettings();
   renderHome();
 }
 window.addEventListener('hashchange', route);
 
-// ---------- 홈 ----------
+// ---------- 처음 계획 세우기 ----------
+function renderSetup(first) {
+  setTop(first ? '학습 계획 세우기' : '계획 바꾸기', !first, null);
+  let goal = state.plan ? state.plan.goal : null;
+  let pace = state.plan ? state.plan.pace : 'normal';
+  const draw = () => {
+    const goals = Object.entries(GOALS).map(([id, g]) => `
+      <button class="choice ${goal === id ? 'on' : ''}" data-goal="${id}">
+        <span class="ci">${g.icon}</span><span><b>${esc(g.name)}</b><small>${esc(g.desc)}</small></span>
+      </button>`).join('');
+    const paces = Object.entries(PACES).map(([id, p]) => {
+      const days = goal ? buildCurriculum(goal, id).length : 0;
+      return `<button class="choice small ${pace === id ? 'on' : ''}" data-pace="${id}">
+        <span><b>${p.name}</b><small>새 카드 ${p.perDay}장 · ${p.desc}${days ? ' · 약 ' + days + '일 과정' : ''}</small></span></button>`;
+    }).join('');
+    h(`${first ? `<p class="lead">안녕하세요! 👋<br>어떤 목표로 일본어를 공부할지 골라 주세요.<br><span class="muted">목표에 맞게 매일 공부할 내용을 일차별로 짜 드려요.</span></p>` : ''}
+      <h3 class="sec">1. 목표</h3>${goals}
+      <h3 class="sec">2. 하루 공부량</h3>${paces}
+      ${goal ? `<p class="muted">${goal === 'travel' ? '여행 목표는 <b>한국어를 보고 일본어로 말하는 카드</b>로 시작해요. ' : ''}카드 방향과 공부량은 나중에 설정에서 언제든 바꿀 수 있어요.${!first ? ' 계획을 바꿔도 지금까지 공부한 기록은 그대로 남아요.' : ''}</p>` : ''}
+      <button class="btn primary" id="startPlan" ${goal ? '' : 'disabled'}>${first ? '이 계획으로 시작하기' : '계획 저장'}</button>`);
+    app.querySelectorAll('[data-goal]').forEach(b => b.onclick = () => { goal = b.dataset.goal; draw(); });
+    app.querySelectorAll('[data-pace]').forEach(b => b.onclick = () => { pace = b.dataset.pace; draw(); });
+    document.getElementById('startPlan').onclick = () => {
+      const changed = !state.plan || state.plan.goal !== goal;
+      const reshaped = changed || state.plan.pace !== pace;
+      state.plan = { goal, pace, since: reshaped ? todayStr() : state.plan.since };
+      if (changed) state.settings.direction = GOALS[goal].direction;
+      if (reshaped) state.dayLog = {}; // 일차 구성이 바뀌면 완료 날짜 표시는 새로 시작
+      save();
+      toast(first ? '계획을 세웠어요. 1일차부터 시작해요!' : '계획을 바꿨어요');
+      go('#/');
+    };
+  };
+  draw();
+}
+
+// ---------- 오늘 (홈) ----------
 function renderHome() {
-  setTop('니혼고', false);
-  let totalDue = 0, totalLearned = 0;
-  const decks = DECKS.map(d => {
-    const s = deckStats(d);
-    totalDue += s.due + s.newToday; totalLearned += s.learned;
-    const pct = Math.round(s.learned / s.total * 100);
-    return `<button class="deck" data-id="${d.id}">
-      <div class="badge">${esc(d.icon)}</div>
-      <div class="info"><div class="name">${esc(d.name)}</div><div class="desc">${esc(d.desc)}</div>
-        <div class="bar"><i style="width:${pct}%"></i></div></div>
-      <div class="due"><b>${s.due + s.newToday}</b><br>오늘</div>
-    </button>`;
-  }).join('');
+  setTop('오늘의 공부', false, 'home');
+  const days = curriculum();
+  const goal = GOALS[state.plan.goal];
+  const cur = currentDayIndex();
+  const todayDone = doneTodayIndex();
+  const due = dueCards();
+  const curIds = days[cur] || [];
+  const newLeft = curIds.filter(id => !cs(id)).length;
+  const finishedAll = cur >= days.length;
+  const doneDays = days.filter((d, i) => dayDone(i)).length;
+  const pct = Math.round(doneDays / days.length * 100);
+  const learned = Object.values(state.cards).filter(c => c.box >= 3).length;
   const streak = state.streak.last === todayStr() || isYesterday(state.streak.last) ? state.streak.count : 0;
-  h(`<div class="summary">
-      <div class="stat"><b>${totalDue}</b><span>오늘 할 카드</span></div>
-      <div class="stat"><b>${totalLearned}</b><span>외운 카드</span></div>
+
+  let main;
+  if (finishedAll) {
+    main = `<div class="panel hero"><div class="big">🏆</div><h2>모든 과정을 마쳤어요!</h2>
+      <p class="muted">복습을 계속하면서 다른 목표에도 도전해 보세요.</p>
+      ${due.length ? `<button class="btn primary" data-go="#/study/review">복습하기 (${due.length}장)</button>` : ''}</div>`;
+  } else if (todayDone >= 0) {
+    main = `<div class="panel hero"><div class="big">🎉</div><h2>오늘 공부 완료!</h2>
+      <p class="muted">${todayDone + 1}일차를 마쳤어요. 내일 ${cur + 1}일차에서 만나요.</p>
+      ${due.length ? `<button class="btn primary" data-go="#/study/review">남은 복습 하기 (${due.length}장)</button>` : ''}
+      <button class="btn" data-go="#/day/${todayDone + 1}">오늘 공부한 내용 보기</button>
+      <button class="btn" data-go="#/day/${cur + 1}">${cur + 1}일차 미리 보기 · 미리 하기</button></div>`;
+  } else {
+    const total = due.length + newLeft;
+    main = `<div class="panel hero">
+      <div class="dayno">${cur + 1}일차 <span class="muted">/ ${days.length}일</span></div>
+      <div class="chips">${daySummary(curIds).map(g => `<span class="chip">${esc(g.deck.name)} ${g.cards.length}</span>`).join('')}</div>
+      <p class="muted">새 카드 ${newLeft}장${due.length ? ` + 복습 ${due.length}장` : ''}${dayStarted(cur) ? ' · 이어서 하기' : ''}</p>
+      <button class="btn primary" data-go="#/study/today">${dayStarted(cur) ? '이어서 공부하기' : '오늘 공부 시작'} (${total}장)</button>
+      <button class="btn" data-go="#/day/${cur + 1}">오늘 배울 내용 먼저 보기</button></div>`;
+  }
+
+  // 어제·오늘·내일 미리보기
+  const near = [];
+  for (let i = Math.max(0, cur - 1); i <= Math.min(days.length - 1, cur + 1); i++) near.push(i);
+  const timeline = near.map(i => dayRow(i, cur)).join('');
+
+  h(`<button class="planbar" data-go="#/plan">
+      <span>${goal.icon} ${esc(goal.name)} · ${PACES[state.plan.pace].name}</span>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <small>${doneDays}/${days.length}일 완료 (${pct}%)</small>
+    </button>
+    ${main}
+    <h3 class="sec">과정 <a class="more" href="#/plan">전체 보기 ›</a></h3>
+    <div class="panel tight">${timeline}</div>
+    <div class="summary">
       <div class="stat"><b>${streak}🔥</b><span>연속 공부일</span></div>
-    </div>${decks}`);
-  app.querySelectorAll('.deck').forEach(b => b.onclick = () => go('#/deck/' + b.dataset.id));
+      <div class="stat"><b>${learned}</b><span>외운 카드</span></div>
+      <div class="stat"><b>${due.length}</b><span>복습 대기</span></div>
+    </div>`);
+  bindGo();
 }
 function isYesterday(ds) {
   const y = new Date(startOfToday() - DAY);
   return ds === y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0');
 }
+function bindGo() { app.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go)); }
 
-// ---------- 덱 ----------
-function renderDeck(deck) {
-  setTop(deck.name, true);
-  const s = deckStats(deck);
-  const todayCount = s.due + s.newToday;
-  h(`<div class="panel">
-      <div class="row" style="text-align:center">
-        <div><b style="font-size:22px">${s.due}</b><div class="muted">복습</div></div>
-        <div><b style="font-size:22px">${s.newToday}</b><div class="muted">새 카드</div></div>
-        <div><b style="font-size:22px">${s.learned}/${s.total}</b><div class="muted">외움</div></div>
-      </div>
-      <button class="btn primary" id="srs" ${todayCount ? '' : 'disabled'}>${todayCount ? `오늘 공부 시작 (${todayCount}장)` : '오늘 분량 끝! 🎉'}</button>
-      <button class="btn" id="more" ${s.fresh - s.newToday > 0 ? '' : 'disabled'}>새 카드 10장 더</button>
-      <button class="btn" id="free">전체 랜덤 연습 (기록 안 함)</button>
-      <button class="btn" id="list">전체 카드 보기 · 검수</button>
-    </div>
-    <p class="muted">카드 평가: <b>모름</b>은 오늘 다시, <b>애매</b>는 다음 날, <b>알아요</b>는 점점 더 긴 간격(1→3→7→14→30→60일)으로 다시 나와요.</p>`);
-  document.getElementById('srs').onclick = () => go('#/study/' + deck.id + '/srs');
-  document.getElementById('more').onclick = () => {
-    ensureToday();
-    state.today.newCount[deck.id] = Math.max(0, (state.today.newCount[deck.id] || 0) - 10);
-    save(); go('#/study/' + deck.id + '/srs');
-  };
-  document.getElementById('free').onclick = () => go('#/study/' + deck.id + '/free');
-  document.getElementById('list').onclick = () => go('#/list/' + deck.id);
+function dayRow(i, cur) {
+  const ids = curriculum()[i];
+  const done = dayDone(i), started = dayStarted(i);
+  const status = done ? '✓' : i === cur ? '▶' : started ? '…' : '';
+  const cls = done ? 'done' : i === cur ? 'cur' : '';
+  const when = done && state.dayLog && state.dayLog[i] ? fmtDate(state.dayLog[i]) : i === cur ? '오늘' : '';
+  return `<button class="dayrow ${cls}" data-go="#/day/${i + 1}">
+    <span class="st">${status}</span>
+    <span class="dt"><b>${i + 1}일차</b><small>${esc(summaryText(ids))}</small></span>
+    <span class="when">${when}</span></button>`;
 }
 
-// ---------- 목록 (검수용) ----------
+// ---------- 전체 과정 ----------
+const openWeeks = new Set();
+function renderPlan() {
+  setTop('전체 과정', false, 'plan');
+  const days = curriculum();
+  const cur = currentDayIndex();
+  const curWeek = Math.floor(Math.min(cur, days.length - 1) / 7);
+  if (!openWeeks.size) openWeeks.add(curWeek);
+  const weeks = [];
+  for (let w = 0; w * 7 < days.length; w++) {
+    const from = w * 7, to = Math.min(days.length, from + 7);
+    let doneN = 0; for (let i = from; i < to; i++) if (dayDone(i)) doneN++;
+    const open = openWeeks.has(w);
+    const rows = open ? Array.from({ length: to - from }, (_, k) => dayRow(from + k, cur)).join('') : '';
+    weeks.push(`<div class="week ${open ? 'open' : ''}">
+      <button class="weekhead" data-week="${w}"><b>${w + 1}주차</b><span class="muted">${from + 1}~${to}일차 · ${doneN}/${to - from} 완료</span><span class="chev ${open ? 'open' : ''}">›</span></button>
+      ${rows}</div>`);
+  }
+  const goal = GOALS[state.plan.goal];
+  h(`<p class="muted">${goal.icon} ${esc(goal.name)} · ${PACES[state.plan.pace].name} · 총 ${days.length}일. 일차를 누르면 내용을 보고 바로 공부할 수 있어요.</p>
+    <div class="panel tight">${weeks.join('')}</div>
+    <button class="btn" data-go="#/setup">계획 바꾸기</button>`);
+  app.querySelectorAll('[data-week]').forEach(b => b.onclick = () => {
+    const w = +b.dataset.week; openWeeks.has(w) ? openWeeks.delete(w) : openWeeks.add(w);
+    const y = window.scrollY; renderPlan(); window.scrollTo(0, y);
+  });
+  bindGo();
+}
+
+// ---------- 일차 상세 ----------
+function renderDay(i) {
+  const ids = curriculum()[i];
+  const cur = currentDayIndex();
+  setTop((i + 1) + '일차', true, null);
+  const done = dayDone(i), left = ids.filter(id => !cs(id)).length;
+  const groups = daySummary(ids).map(g => `<div class="group-title">${esc(g.deck.name)} (${g.cards.length})</div>` +
+    g.cards.map(cardItem).join('')).join('');
+  let status = done ? `✓ 완료${state.dayLog && state.dayLog[i] ? ' (' + fmtDate(state.dayLog[i]) + ')' : ''}` :
+    i === cur ? '오늘 할 일차' : i < cur ? '' : '앞으로 할 일차';
+  h(`<div class="panel">
+      <div class="row-between"><b>${ids.length}장</b><span class="muted">${status}</span></div>
+      ${left ? `<button class="btn primary" data-go="#/study/day/${i + 1}">${i > cur ? '미리 공부하기' : dayStarted(i) ? '이어서 공부하기' : '공부하기'} (새 카드 ${left}장)</button>` : ''}
+      ${done ? `<button class="btn" data-go="#/study/day/${i + 1}/again">이 일차 다시 복습하기</button>` : ''}
+      <div class="row">
+        ${i > 0 ? `<button class="btn" data-go="#/day/${i}">‹ ${i}일차</button>` : ''}
+        ${i < curriculum().length - 1 ? `<button class="btn" data-go="#/day/${i + 2}">${i + 2}일차 ›</button>` : ''}
+      </div>
+    </div>
+    <p class="muted">항목을 누르면 발음을 들을 수 있어요.</p>
+    <div class="panel">${groups}</div>`);
+  bindGo();
+  bindSay();
+}
+function cardItem(c) {
+  const s = cs(c.id);
+  const lv = !s ? '' : s.box >= 3 ? '외움' : '학습 중';
+  return `<div class="list-item" data-say="${esc(c.speak)}">
+    <div class="f">${esc(c.front)}</div>
+    <div class="m">${c.reading ? `<span class="jp">${esc(c.reading)}</span> · ` : ''}${esc(c.meaning)}
+      ${c.note ? `<small>${esc(c.note)}</small>` : ''}
+      ${c.ex ? `<small class="jp">${esc(c.ex)}</small><small>${esc(c.exKo)}</small>` : ''}</div>
+    <div class="lv">${lv}</div></div>`;
+}
+function bindSay() { app.querySelectorAll('.list-item').forEach(el => el.onclick = () => speak(el.dataset.say)); }
+
+// ---------- 카드 모음 ----------
+function renderDecks() {
+  setTop('카드 모음', false, 'decks');
+  const decks = DECKS.map(d => {
+    const learned = d.cards.filter(c => isLearned(c.id)).length;
+    const pct = Math.round(learned / d.cards.length * 100);
+    return `<button class="deck" data-go="#/deck/${d.id}">
+      <div class="badge">${esc(d.icon)}</div>
+      <div class="info"><div class="name">${esc(d.name)}</div><div class="desc">${esc(d.desc)}</div>
+        <div class="bar"><i style="width:${pct}%"></i></div></div>
+      <div class="due"><b>${learned}</b>/${d.cards.length}</div>
+    </button>`;
+  }).join('');
+  h(`<p class="muted">종류별로 모든 카드를 보거나 자유롭게 연습할 수 있어요. 숫자는 외운 카드 수예요.</p>${decks}`);
+  bindGo();
+}
+function renderDeck(deck) {
+  setTop(deck.name, true, null);
+  const due = deck.cards.filter(c => isDue(c.id)).length;
+  const seen = deck.cards.filter(c => cs(c.id)).length;
+  const learned = deck.cards.filter(c => isLearned(c.id)).length;
+  h(`<div class="panel">
+      <div class="row" style="text-align:center">
+        <div><b style="font-size:22px">${seen}</b><div class="muted">공부함</div></div>
+        <div><b style="font-size:22px">${learned}</b><div class="muted">외움</div></div>
+        <div><b style="font-size:22px">${deck.cards.length}</b><div class="muted">전체</div></div>
+      </div>
+      ${due ? `<button class="btn primary" data-go="#/study/deck/${deck.id}">복습하기 (${due}장)</button>` : ''}
+      ${seen ? `<button class="btn" data-go="#/study/deck/${deck.id}/seen">공부한 카드 랜덤 연습</button>` : ''}
+      <button class="btn" data-go="#/study/deck/${deck.id}/free">전체 랜덤 연습 (기록 안 함)</button>
+      <button class="btn" data-go="#/list/${deck.id}">전체 카드 보기 · 검수</button>
+    </div>
+    <p class="muted">카드 평가: <b>모름</b>은 오늘 다시, <b>애매</b>는 다음 날, <b>알아요</b>는 점점 더 긴 간격(1→3→7→14→30→60일)으로 다시 나와요.</p>`);
+  bindGo();
+}
 function renderList(deck) {
-  setTop(deck.name + ' 전체', true);
+  setTop(deck.name + ' 전체', true, null);
   let lastGroup = null;
   const items = deck.cards.map(c => {
     let g = '';
     if (c.group && c.group !== lastGroup) { g = `<div class="group-title">${esc(c.group)}</div>`; lastGroup = c.group; }
-    const s = cs(c.id);
-    const lv = !s ? '새 카드' : s.box >= 3 ? '외움' : '학습 중';
-    return g + `<div class="list-item" data-say="${esc(c.speak)}">
-      <div class="f">${esc(c.front)}</div>
-      <div class="m">${c.reading ? `<span class="jp">${esc(c.reading)}</span> · ` : ''}${esc(c.meaning)}
-        ${c.note ? `<small>${esc(c.note)}</small>` : ''}
-        ${c.ex ? `<small class="jp">${esc(c.ex)}</small><small>${esc(c.exKo)}</small>` : ''}</div>
-      <div class="lv">${lv}</div></div>`;
+    return g + cardItem(c);
   }).join('');
   h(`<p class="muted">항목을 누르면 발음을 들을 수 있어요. 틀린 내용이 보이면 알려주세요.</p><div class="panel">${items}</div>`);
-  app.querySelectorAll('.list-item').forEach(el => el.onclick = () => speak(el.dataset.say));
+  bindSay();
 }
 
 // ---------- 공부 ----------
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+const byId = ids => ids.map(id => cardById[id]).filter(Boolean);
 
-function buildQueue(deck, mode) {
-  if (mode === 'free') return shuffle(deck.cards.slice()).slice(0, 20);
-  const s = deckStats(deck);
-  const due = shuffle(deck.cards.filter(c => isDue(c.id)));
-  const fresh = deck.cards.filter(c => !cs(c.id)).slice(0, s.newToday);
-  return due.concat(fresh);
+function startStudy(kind, arg, extra) {
+  const cur = currentDayIndex();
+  if (kind === 'today') {
+    const ids = curriculum()[cur] || [];
+    const queue = shuffle(byId(dueCards())).concat(byId(ids.filter(id => !cs(id))));
+    return renderStudy({ title: (cur + 1) + '일차', queue, record: true, dayIndex: cur });
+  }
+  if (kind === 'day') {
+    const i = +arg - 1, ids = curriculum()[i];
+    if (!ids) return go('#/');
+    if (extra === 'again') return renderStudy({ title: (i + 1) + '일차 복습', queue: shuffle(byId(ids)), record: true });
+    return renderStudy({ title: (i + 1) + '일차', queue: byId(ids.filter(id => !cs(id))), record: true, dayIndex: i });
+  }
+  if (kind === 'review') return renderStudy({ title: '복습', queue: shuffle(byId(dueCards())), record: true });
+  if (kind === 'deck' && deckById[arg]) {
+    const d = deckById[arg];
+    if (extra === 'free') return renderStudy({ title: d.name + ' 연습', queue: shuffle(d.cards.slice()).slice(0, 20), record: false });
+    if (extra === 'seen') return renderStudy({ title: d.name + ' 연습', queue: shuffle(d.cards.filter(c => cs(c.id))).slice(0, 20), record: true });
+    return renderStudy({ title: d.name + ' 복습', queue: shuffle(d.cards.filter(c => isDue(c.id))), record: true });
+  }
+  go('#/');
 }
 
-function renderStudy(deck, mode) {
-  setTop(deck.name + (mode === 'free' ? ' 연습' : ''), true);
-  const queue = buildQueue(deck, mode);
+function renderStudy(opt) {
+  setTop(opt.title, true, null);
+  const queue = opt.queue.slice();
   const total = queue.length;
+  const studied = [];
   let done = 0, flipped = false, current = null;
 
   function next() {
@@ -439,19 +644,38 @@ function renderStudy(deck, mode) {
     flipped = false;
     if (!current) return finish();
     draw();
-    if (state.settings.direction === 'jp' && state.settings.autoSpeak) speak(current.speak);
+    if (!isReverse(current) && state.settings.autoSpeak) speak(current.speak);
   }
 
   function finish() {
-    h(`<div class="done"><div class="big">🎉</div><h2>수고했어요!</h2>
-      <p class="muted">${total}장을 공부했어요.</p>
-      <button class="btn primary" id="home">홈으로</button></div>`);
-    document.getElementById('home').onclick = () => go('#/');
+    let dayMsg = '', nextBtn = '';
+    const i = opt.dayIndex;
+    if (i != null && curriculum()[i] && dayDone(i)) {
+      state.dayLog = state.dayLog || {};
+      if (!state.dayLog[i]) state.dayLog[i] = todayStr();
+      save();
+      dayMsg = `<p><b>${i + 1}일차 완료!</b></p>`;
+    }
+    const nxt = currentDayIndex();
+    const days = curriculum();
+    if (nxt < days.length) {
+      nextBtn = `<details class="panel fold"><summary><span><b>${nxt + 1}일차 미리 보기</b><span class="muted">${esc(summaryText(days[nxt]))}</span></span></summary>
+        ${byId(days[nxt]).map(cardItem).join('')}
+        <button class="btn" data-go="#/study/day/${nxt + 1}">${nxt + 1}일차 바로 공부하기</button></details>`;
+    }
+    const uniq = [...new Map(studied.map(c => [c.id, c])).values()];
+    h(`<div class="done"><div class="big">🎉</div><h2>수고했어요!</h2>${dayMsg}
+      <p class="muted">${total}장을 공부했어요.</p></div>
+      ${uniq.length ? `<details class="panel fold"><summary><span><b>방금 공부한 카드 (${uniq.length})</b></span></summary>${uniq.map(cardItem).join('')}</details>` : ''}
+      ${nextBtn}
+      <button class="btn primary" data-go="#/">홈으로</button>
+      <button class="btn" data-go="#/plan">전체 과정 보기</button>`);
+    bindGo(); bindSay();
   }
 
   function draw() {
     const c = current;
-    const reverse = state.settings.direction === 'ko';
+    const reverse = isReverse(c);
     const longFront = c.front.length > 6;
     const frontHtml = reverse
       ? `<div class="front ko">${esc(c.meaning)}</div><div class="hint">일본어로 말해 보세요</div>`
@@ -462,8 +686,9 @@ function renderStudy(deck, mode) {
       ${!reverse ? `<div class="meaning">${esc(c.meaning)}</div>` : ''}
       ${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}
       ${c.ex ? `<div class="ex"><div class="jp">${esc(c.ex)}</div><small>${esc(c.exKo)}</small></div>` : ''}`;
+    const deckName = deckOfCard[c.id] ? deckOfCard[c.id].name : '';
 
-    h(`<div class="progress"><span>${done + 1} / ${total}</span><span>${mode === 'free' ? '연습 모드' : ''}</span></div>
+    h(`<div class="progress"><span>${done + 1} / ${total}</span><span>${esc(deckName)}${opt.record ? '' : ' · 연습 모드'}</span></div>
       <div class="card" id="card">${frontHtml}${backHtml}</div>
       <div class="tools">
         <button class="tool" id="say">🔊 듣기</button>
@@ -522,7 +747,8 @@ function renderStudy(deck, mode) {
 
     app.querySelectorAll('.rate button').forEach(b => b.onclick = () => {
       const g = +b.dataset.g;
-      if (mode !== 'free') grade(c, deck.id, g);
+      if (opt.record) grade(c, g);
+      studied.push(c);
       if (g === 0) queue.splice(Math.min(queue.length, 3), 0, c); // 모르는 카드는 조금 뒤에 다시
       else done++;
       stopMic();
@@ -532,12 +758,18 @@ function renderStudy(deck, mode) {
   }
 
   if (!total) {
-    h(`<div class="done"><div class="big">✅</div><h2>오늘 할 카드가 없어요</h2>
-      <button class="btn" id="back">돌아가기</button></div>`);
-    document.getElementById('back').onclick = () => history.back();
+    h(`<div class="done"><div class="big">✅</div><h2>지금 공부할 카드가 없어요</h2>
+      <button class="btn" data-go="#/">홈으로</button></div>`);
+    bindGo();
     return;
   }
   next();
+}
+
+// 가나 카드는 글자를 익히는 게 목적이라 항상 일본어가 앞면
+function isReverse(c) {
+  const d = deckOfCard[c.id];
+  return state.settings.direction === 'ko' && !(d && (d.id === 'hira' || d.id === 'kata'));
 }
 
 function nextLabel(c) {
@@ -548,16 +780,20 @@ function nextLabel(c) {
 
 // ---------- 설정 ----------
 function renderSettings() {
-  setTop('설정', true);
+  setTop('설정', false, 'settings');
   const st = state.settings;
+  const plan = state.plan;
   h(`<div class="panel">
+      <b>학습 계획</b>
+      <p class="muted">${plan ? GOALS[plan.goal].icon + ' ' + esc(GOALS[plan.goal].name) + ' · ' + PACES[plan.pace].name + ' (새 카드 ' + PACES[plan.pace].perDay + '장/일)' : '아직 계획이 없어요'}</p>
+      <button class="btn" data-go="#/setup">계획 바꾸기</button>
+    </div>
+    <div class="panel">
       <label class="field"><span>카드 앞면</span>
         <select id="dir">
           <option value="jp" ${st.direction === 'jp' ? 'selected' : ''}>일본어 → 뜻 맞히기 (듣기·읽기)</option>
           <option value="ko" ${st.direction === 'ko' ? 'selected' : ''}>한국어 → 일본어로 말하기</option>
         </select></label>
-      <label class="field"><span>하루 새 카드 수 (덱마다)</span>
-        <select id="npd">${[5, 10, 15, 20, 30].map(n => `<option ${st.newPerDay === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="field"><span>말하기 속도: <b id="rv">${st.rate}</b></span>
         <input type="range" id="rate" min="0.5" max="1.2" step="0.05" value="${st.rate}"></label>
       <label class="field"><span>카드가 나오면 자동으로 읽어주기</span>
@@ -581,9 +817,9 @@ function renderSettings() {
     </div>
     <p class="muted">버전 ${APP_VERSION}</p>`);
 
+  bindGo();
   const upd = () => save();
   document.getElementById('dir').onchange = e => { st.direction = e.target.value; upd(); };
-  document.getElementById('npd').onchange = e => { st.newPerDay = +e.target.value; upd(); };
   document.getElementById('auto').onchange = e => { st.autoSpeak = e.target.value === '1'; upd(); };
   document.getElementById('rate').oninput = e => { st.rate = +e.target.value; document.getElementById('rv').textContent = st.rate; upd(); };
   document.getElementById('tSpeak').onclick = () => speak('こんにちは。日本語の勉強、がんばりましょう。');
@@ -593,7 +829,7 @@ function renderSettings() {
     listen(['こんにちは'], r => { if (!r.interim) dlog(r.error ? '인식 실패: ' + r.message : '인식됨: ' + r.text + (r.ok ? ' ✓' : '')); });
   };
   const tRec = document.getElementById('tRec');
-  tRec.onclick = () => toggleRecord(st => { tRec.textContent = st === 'recording' ? '⏹ 멈추기' : '⏺ 녹음'; });
+  tRec.onclick = () => toggleRecord(s => { tRec.textContent = s === 'recording' ? '⏹ 멈추기' : '⏺ 녹음'; });
   document.getElementById('tPlay').onclick = playRecording;
   renderDiagInfo();
   document.getElementById('exp').onclick = exportData;
@@ -601,7 +837,7 @@ function renderSettings() {
   document.getElementById('imp').onclick = () => file.click();
   file.onchange = () => importData(file.files[0]);
   document.getElementById('reset').onclick = () => {
-    if (confirm('정말 모든 공부 기록을 지울까요? 되돌릴 수 없어요.')) { state = defaultState(); save(); toast('기록을 지웠어요'); go('#/'); }
+    if (confirm('정말 모든 공부 기록과 계획을 지울까요? 되돌릴 수 없어요.')) { state = defaultState(); save(); toast('기록을 지웠어요'); go('#/'); }
   };
 }
 
