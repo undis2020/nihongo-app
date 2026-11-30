@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.6.2';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -585,15 +585,18 @@ function renderDay(i) {
   bindGo();
   bindSay();
 }
+// 목록 한 줄: 위에 원문(왼쪽), 아래에 읽기 → 뜻 → 설명·예문(오른쪽)
 function cardItem(c) {
   const s = cs(c.id);
   const lv = !s ? '' : s.box >= 3 ? '외움' : '학습 중';
   return `<div class="list-item" data-say="${esc(c.speak)}">
-    <div class="f">${esc(c.front)}</div>
-    <div class="m">${c.reading ? `<span class="jp">${esc(c.reading)}</span> · ` : ''}${esc(c.meaning)}
+    <div class="li-top"><div class="f">${esc(c.front)}</div>${lv ? `<div class="lv">${lv}</div>` : ''}</div>
+    <div class="m">
+      ${c.reading ? `<div class="rd jp">${esc(c.reading)}</div>` : ''}
+      <div class="mn">${esc(c.meaning)}</div>
       ${c.note ? `<small>${esc(c.note)}</small>` : ''}
-      ${c.ex ? `<small class="jp">${esc(c.ex)}</small><small>${esc(c.exKo)}</small>` : ''}</div>
-    <div class="lv">${lv}</div></div>`;
+      ${c.ex ? `<small class="jp">${esc(c.ex)}</small><small>${esc(c.exKo)}</small>` : ''}
+    </div></div>`;
 }
 function bindSay() { app.querySelectorAll('.list-item').forEach(el => el.onclick = () => speak(el.dataset.say)); }
 
