@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.4';
+const APP_VERSION = '0.4.1';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -398,9 +398,10 @@ function renderSetup(first) {
         <span><b>${p.name}</b><small>새 카드 ${p.perDay}장 · ${p.desc}${days ? ' · 약 ' + days + '일 과정' : ''}</small></span></button>`;
     }).join('');
     h(`${first ? `<p class="lead">안녕하세요! 👋<br>어떤 목표로 일본어를 공부할지 골라 주세요.<br><span class="muted">목표에 맞게 매일 공부할 내용을 일차별로 짜 드려요.</span></p>` : ''}
+      <div class="notice">💡 계획은 나중에 <b>설정</b>이나 <b>과정</b> 탭에서 언제든 바꿀 수 있어요.${!first ? ' 바꿔도 지금까지 공부한 기록은 그대로 남아요.' : ''}</div>
       <h3 class="sec">1. 목표</h3>${goals}
       <h3 class="sec">2. 하루 공부량</h3>${paces}
-      ${goal ? `<p class="muted">${goal === 'travel' ? '여행 목표는 <b>한국어를 보고 일본어로 말하는 카드</b>로 시작해요. ' : ''}카드 방향과 공부량은 나중에 설정에서 언제든 바꿀 수 있어요.${!first ? ' 계획을 바꿔도 지금까지 공부한 기록은 그대로 남아요.' : ''}</p>` : ''}
+      ${goal === 'travel' ? `<p class="muted">여행 목표는 <b>한국어를 보고 일본어로 말하는 카드</b>로 시작해요. 카드 방향은 설정에서 바꿀 수 있어요.</p>` : ''}
       <button class="btn primary" id="startPlan" ${goal ? '' : 'disabled'}>${first ? '이 계획으로 시작하기' : '계획 저장'}</button>`);
     app.querySelectorAll('[data-goal]').forEach(b => b.onclick = () => { goal = b.dataset.goal; draw(); });
     app.querySelectorAll('[data-pace]').forEach(b => b.onclick = () => { pace = b.dataset.pace; draw(); });

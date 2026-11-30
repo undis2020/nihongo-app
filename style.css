@@ -263,3 +263,7 @@ details.fold[open] summary { margin-bottom: 6px; }
 .weekhead .chev { font-size: 22px; line-height: 1; transition: transform .2s; }
 .weekhead .chev.open { transform: rotate(90deg); }
 body.has-tabs .toast { bottom: calc(90px + env(safe-area-inset-bottom)); }
+.notice {
+  background: var(--accent-soft); border-radius: 12px; padding: 10px 14px;
+  font-size: 14px; margin: 8px 0 4px;
+}
