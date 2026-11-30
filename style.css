@@ -13,8 +13,10 @@
   --jp: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif;
   color-scheme: light dark;
 }
+/* 테마: 시스템 설정을 따르되, 설정에서 라이트/다크를 고르면 그걸 우선해요 */
+:root[data-theme="light"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #161514;
     --surface: #23211f;
     --text: #f2eee9;
@@ -25,7 +27,21 @@
     --good: #5cc28a;
     --mid: #e0a640;
     --bad: #ea6b5e;
+    color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+    --bg: #161514;
+    --surface: #23211f;
+    --text: #f2eee9;
+    --muted: #a39c94;
+    --line: #36322e;
+    --accent: #f06b81;
+    --accent-soft: #3a2228;
+    --good: #5cc28a;
+    --mid: #e0a640;
+    --bad: #ea6b5e;
+    color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; }
@@ -266,4 +282,10 @@ body.has-tabs .toast { bottom: calc(90px + env(safe-area-inset-bottom)); }
 .notice {
   background: var(--accent-soft); border-radius: 12px; padding: 10px 14px;
   font-size: 14px; margin: 8px 0 4px;
+}
+
+.contact-mail {
+  display: block; margin-top: 10px; padding: 14px; border-radius: 14px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700;
+  text-align: center; text-decoration: none; word-break: break-all;
 }

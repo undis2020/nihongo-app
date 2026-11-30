@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.4.1';
+const APP_VERSION = '0.5';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -9,7 +9,7 @@ const INTERVALS = [0, 1, 3, 7, 14, 30, 60];
 
 const defaultState = () => ({
   cards: {},          // 카드 id → { box, due, right, wrong }
-  settings: { rate: 0.85, direction: 'jp', autoSpeak: true },
+  settings: { rate: 0.85, direction: 'jp', autoSpeak: true, theme: 'system' },
   plan: null,         // { goal, pace, since }
   dayLog: {},         // 일차(0부터) → 마친 날짜
   streak: { count: 0, last: '' },
@@ -46,6 +46,21 @@ function markStudied() {
   state.streak.count = state.streak.last === ys ? state.streak.count + 1 : 1;
   state.streak.last = t;
 }
+
+// ================= 테마 =================
+const THEME_BG = { light: '#f6f3ef', dark: '#161514' };
+function applyTheme() {
+  const t = state.settings.theme;
+  const root = document.documentElement;
+  if (t === 'light' || t === 'dark') root.dataset.theme = t; else delete root.dataset.theme;
+  // 상태 표시줄 색도 테마에 맞춰요
+  document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
+    if (t === 'light' || t === 'dark') { m.content = THEME_BG[t]; m.removeAttribute('media'); }
+    else { const dark = m.dataset.media === 'dark'; m.content = dark ? THEME_BG.dark : THEME_BG.light; m.media = '(prefers-color-scheme: ' + (dark ? 'dark' : 'light') + ')'; }
+  });
+}
+document.querySelectorAll('meta[name="theme-color"]').forEach(m => { m.dataset.media = /dark/.test(m.media) ? 'dark' : 'light'; });
+applyTheme();
 
 // ================= 카드 상태 =================
 const deckById = Object.fromEntries(DECKS.map(d => [d.id, d]));
@@ -790,6 +805,12 @@ function renderSettings() {
       <button class="btn" data-go="#/setup">계획 바꾸기</button>
     </div>
     <div class="panel">
+      <label class="field"><span>화면 테마</span>
+        <select id="theme">
+          <option value="system" ${st.theme === 'system' ? 'selected' : ''}>시스템 설정 따르기</option>
+          <option value="light" ${st.theme === 'light' ? 'selected' : ''}>라이트</option>
+          <option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>다크</option>
+        </select></label>
       <label class="field"><span>카드 앞면</span>
         <select id="dir">
           <option value="jp" ${st.direction === 'jp' ? 'selected' : ''}>일본어 → 뜻 맞히기 (듣기·읽기)</option>
@@ -816,10 +837,16 @@ function renderSettings() {
       <input type="file" id="file" accept="application/json,.json" hidden>
       <button class="btn" id="reset" style="color:var(--bad)">기록 모두 지우기</button>
     </div>
+    <div class="panel">
+      <b>개발자에게 문의하기</b>
+      <p class="muted">불편한 점, 틀린 내용, 원하는 기능을 메일로 보내 주세요. 아래 주소를 누르면 메일 앱이 열려요.</p>
+      ${CONTACT_EMAIL ? `<a class="contact-mail" href="${contactMailto()}">✉️ ${esc(CONTACT_EMAIL)}</a>` : `<div class="contact-mail" style="opacity:.6">✉️ 문의 메일 주소 준비 중</div>`}
+    </div>
     <p class="muted">버전 ${APP_VERSION}</p>`);
 
   bindGo();
   const upd = () => save();
+  document.getElementById('theme').onchange = e => { st.theme = e.target.value; upd(); applyTheme(); };
   document.getElementById('dir').onchange = e => { st.direction = e.target.value; upd(); };
   document.getElementById('auto').onchange = e => { st.autoSpeak = e.target.value === '1'; upd(); };
   document.getElementById('rate').oninput = e => { st.rate = +e.target.value; document.getElementById('rv').textContent = st.rate; upd(); };
@@ -840,6 +867,14 @@ function renderSettings() {
   document.getElementById('reset').onclick = () => {
     if (confirm('정말 모든 공부 기록과 계획을 지울까요? 되돌릴 수 없어요.')) { state = defaultState(); save(); toast('기록을 지웠어요'); go('#/'); }
   };
+}
+
+// 문의 메일: 제목과 앱 정보(버전, iOS 버전)를 미리 채워 둬요
+const CONTACT_EMAIL = ''; // 문의용 메일 주소 (정해지면 여기에 넣어요)
+function contactMailto() {
+  const ios = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join('.');
+  const body = '\n\n\n---\n앱 버전: ' + APP_VERSION + '\niOS: ' + (ios || '알 수 없음');
+  return 'mailto:' + CONTACT_EMAIL + '?subject=' + encodeURIComponent('[니혼고] 문의') + '&body=' + encodeURIComponent(body);
 }
 
 function renderDiagInfo() {
