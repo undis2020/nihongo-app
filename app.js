@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.5';
+const APP_VERSION = '0.6';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -387,6 +387,7 @@ function route() {
   if (!state.plan && page !== 'setup' && page !== 'settings') return renderSetup(true);
   if (page === 'setup') return renderSetup(false);
   if (page === 'plan') return renderPlan();
+  if (page === 'days') return renderDayGrid();
   if (page === 'day' && curriculum()[+a - 1]) return renderDay(+a - 1);
   if (page === 'decks') return renderDecks();
   if (page === 'deck' && deckById[a]) return renderDeck(deckById[a]);
@@ -485,7 +486,7 @@ function renderHome() {
     <h3 class="sec">과정 <a class="more" href="#/plan">전체 보기 ›</a></h3>
     <div class="panel tight">${timeline}</div>
     <div class="summary">
-      <div class="stat"><b>${streak}🔥</b><span>연속 공부일</span></div>
+      <button class="stat tap" data-go="#/days"><b>${streak}🔥</b><span>연속 공부일 ›</span></button>
       <div class="stat"><b>${learned}</b><span>외운 카드</span></div>
       <div class="stat"><b>${due.length}</b><span>복습 대기</span></div>
     </div>`);
@@ -507,6 +508,28 @@ function dayRow(i, cur) {
     <span class="st">${status}</span>
     <span class="dt"><b>${i + 1}일차</b><small>${esc(summaryText(ids))}</small></span>
     <span class="when">${when}</span></button>`;
+}
+
+// ---------- 일차 한눈에 보기 (연속 공부일에서 들어와요) ----------
+function renderDayGrid() {
+  setTop('일차 한눈에 보기', true, null);
+  const days = curriculum();
+  const cur = currentDayIndex();
+  const streak = state.streak.last === todayStr() || isYesterday(state.streak.last) ? state.streak.count : 0;
+  const doneN = days.filter((d, i) => dayDone(i)).length;
+  const cells = days.map((ids, i) => {
+    const done = dayDone(i);
+    const cls = done ? 'c-done' : i === cur ? 'c-cur' : dayStarted(i) ? 'c-started' : '';
+    const sub = done ? (state.dayLog && state.dayLog[i] ? fmtDate(state.dayLog[i]) : '✓') : i === cur ? '오늘' : dayStarted(i) ? '진행 중' : '';
+    return `<button class="cell ${cls}" data-go="#/day/${i + 1}" aria-label="${i + 1}일차"><b>${i + 1}</b><small>${sub}</small></button>`;
+  }).join('');
+  h(`<div class="panel row-between"><span><b style="font-size:22px">${streak}🔥</b> 일 연속 공부 중</span><span class="muted">${doneN}/${days.length}일 완료</span></div>
+    <div class="legend"><span><i class="lg lg-done"></i>완료</span><span><i class="lg lg-cur"></i>오늘</span><span><i class="lg lg-started"></i>진행 중</span><span><i class="lg"></i>예정</span></div>
+    <div class="grid5">${cells}</div>
+    <p class="muted">칸을 누르면 그 일차의 카드를 보고 바로 공부할 수 있어요.</p>`);
+  bindGo();
+  const curCell = app.querySelector('.cell.c-cur');
+  if (curCell && cur > 20) curCell.scrollIntoView({ block: 'center' });
 }
 
 // ---------- 전체 과정 ----------
