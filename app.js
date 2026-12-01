@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.6.2';
+const APP_VERSION = '0.7';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -188,7 +188,19 @@ const REC_ERRORS = {
 let listenSeq = 0;
 function stopListening() { if (recognizer && recognizing) { try { recognizer.stop(); } catch (e) {} } }
 
-async function listen(targets, onResult) {
+// 말해보기 듣는 시간: 읽기(가나) 길이에 맞춰 짧은 단어는 짧게, 긴 문장은 길게
+// 말을 시작하기까지 여유 2초 + 한 글자(박자)당 0.4초, 최소 3초 ~ 최대 12초
+function listenDuration(c) {
+  const pureKana = t => t && /^[\u3040-\u30ff\s。、？！?!・\/～〜]+$/.test(t);
+  const src = pureKana(c.reading) ? c.reading : (c.speak || c.front || '');
+  const kana = (src.match(/[\u3041-\u3096\u30a1-\u30fa\u30fc]/g) || []).length;
+  const kanji = (src.match(/[\u4e00-\u9faf]/g) || []).length; // 한자는 글자당 약 2박자로 계산
+  const morae = kana + kanji * 2;
+  return Math.round(Math.min(12, Math.max(3, 2 + morae * 0.4)) * 10) / 10;
+}
+
+async function listen(targets, onResult, seconds) {
+  const maxMs = (seconds || 10) * 1000;
   if (!Recognition) return false;
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
   if (mediaRec && mediaRec.state === 'recording') mediaRec.stop();
@@ -226,7 +238,13 @@ async function listen(targets, onResult) {
     r.continuous = true;
     r.interimResults = true;
     r.maxAlternatives = 5;
-    r.onstart = () => dlog('인식 시작');
+    r.onstart = () => {
+      dlog('인식 시작 (' + maxMs / 1000 + '초)');
+      // 마이크가 실제로 켜진 순간부터 시간을 재요
+      clearTimeout(maxTimer);
+      maxTimer = setTimeout(() => { try { r.stop(); } catch (e) {} }, maxMs);
+      onResult({ started: true, ms: maxMs });
+    };
     r.onresult = e => {
       if (r !== recognizer || finished) return;
       const parts = Array.from(e.results).map(x => x[0].transcript);
@@ -255,7 +273,8 @@ async function listen(targets, onResult) {
     };
     r.start();
     recognizing = true;
-    maxTimer = setTimeout(() => { try { r.stop(); } catch (e) {} }, 10000);
+    // 시작 신호가 안 오는 경우를 대비한 안전장치
+    maxTimer = setTimeout(() => { try { r.stop(); } catch (e) {} }, maxMs + 2000);
   } catch (e) {
     dlog('인식 시작 실패: ' + e);
     recognizing = false;
@@ -742,6 +761,7 @@ function renderStudy(opt) {
         <button class="tool" id="rec">⏺ 녹음</button>
         <button class="tool" id="play" hidden>▶︎ 내 목소리</button>
       </div>
+      <div class="mictime" id="mictime" hidden><i></i></div>
       <div class="heard" id="heard"></div>
       ${flipped ? `<div class="rate">
         <button class="r0" data-g="0">모름<small>오늘 다시</small></button>
@@ -763,17 +783,27 @@ function renderStudy(opt) {
     const heard = document.getElementById('heard');
     const mic = document.getElementById('mic');
     if (mic) mic.onclick = () => {
-      if (recognizing) { stopListening(); return; } // 다시 누르면 듣기 끝
+      if (mic.classList.contains('on')) { stopListening(); return; } // 듣는 중에 다시 누르면 듣기 끝
       mic.classList.add('on'); mic.textContent = '⏹ 그만 듣기';
-      heard.className = 'heard'; heard.textContent = '듣고 있어요… 말해 보세요';
+      const secs = listenDuration(c);
+      heard.className = 'heard'; heard.textContent = '마이크 켜는 중…';
+      const bar = document.getElementById('mictime');
       const targets = [c.front, c.reading, c.speak].filter(t => t && /[぀-ヿ一-龯]/.test(t));
       listen(targets, r => {
+        if (r.started) {
+          heard.textContent = '듣고 있어요… 말해 보세요 (' + secs + '초)';
+          bar.hidden = false; const i = bar.firstElementChild;
+          i.style.transition = 'none'; i.style.width = '100%';
+          requestAnimationFrame(() => requestAnimationFrame(() => { i.style.transition = 'width ' + r.ms + 'ms linear'; i.style.width = '0%'; }));
+          return;
+        }
         if (r.interim) { heard.textContent = '… ' + r.interim; return; }
+        bar.hidden = true;
         mic.classList.remove('on'); mic.textContent = '🎤 말해보기';
         if (r.error) { heard.className = 'heard ng'; heard.textContent = r.message; return; }
         heard.className = 'heard ' + (r.ok ? 'ok' : 'ng');
         heard.textContent = (r.ok ? '✓ 좋아요! ' : '들린 말: ') + r.text;
-      });
+      }, secs);
     };
     const rec = document.getElementById('rec'), play = document.getElementById('play');
     rec.onclick = () => toggleRecord(st => {
@@ -880,7 +910,7 @@ function renderSettings() {
   document.getElementById('tMic').onclick = () => {
     if (!Recognition) { dlog('인식: 이 환경에서는 지원 안 함'); return; }
     dlog('「こんにちは」라고 말해 보세요');
-    listen(['こんにちは'], r => { if (!r.interim) dlog(r.error ? '인식 실패: ' + r.message : '인식됨: ' + r.text + (r.ok ? ' ✓' : '')); });
+    listen(['こんにちは'], r => { if (!r.interim && !r.started) dlog(r.error ? '인식 실패: ' + r.message : '인식됨: ' + r.text + (r.ok ? ' ✓' : '')); }, 4);
   };
   const tRec = document.getElementById('tRec');
   tRec.onclick = () => toggleRecord(s => { tRec.textContent = s === 'recording' ? '⏹ 멈추기' : '⏺ 녹음'; });

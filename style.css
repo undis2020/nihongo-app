@@ -313,3 +313,8 @@ body.has-tabs .toast { bottom: calc(90px + env(safe-area-inset-bottom)); }
 .cell.c-cur { border-color: var(--accent); color: var(--accent); }
 .cell.c-cur small { color: var(--accent); font-weight: 700; }
 .cell.c-started { background: var(--accent-soft); border-color: var(--accent-soft); }
+
+/* 말해보기 남은 시간 막대 */
+.mictime { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin: 10px auto 0; max-width: 260px; }
+.mictime[hidden] { display: none; }
+.mictime i { display: block; height: 100%; width: 100%; background: var(--accent); border-radius: 2px; }
