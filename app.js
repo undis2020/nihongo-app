@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.7';
+const APP_VERSION = '0.8';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -63,9 +63,10 @@ document.querySelectorAll('meta[name="theme-color"]').forEach(m => { m.dataset.m
 applyTheme();
 
 // ================= 카드 상태 =================
-const deckById = Object.fromEntries(DECKS.map(d => [d.id, d]));
+const ALL_DECKS = DECKS.concat(typeof JOYO_DECKS !== 'undefined' ? JOYO_DECKS : []);
+const deckById = Object.fromEntries(ALL_DECKS.map(d => [d.id, d]));
 const cardById = {}, deckOfCard = {};
-for (const d of DECKS) for (const c of d.cards) { cardById[c.id] = c; deckOfCard[c.id] = d; }
+for (const d of ALL_DECKS) for (const c of d.cards) { cardById[c.id] = c; deckOfCard[c.id] = d; }
 function cs(id) { return state.cards[id]; }
 function isDue(id) { const c = cs(id); return c && c.due <= Date.now(); }
 function isLearned(id) { const c = cs(id); return c && c.box >= 3; }
@@ -409,6 +410,7 @@ function route() {
   if (page === 'days') return renderDayGrid();
   if (page === 'day' && curriculum()[+a - 1]) return renderDay(+a - 1);
   if (page === 'decks') return renderDecks();
+  if (page === 'joyo') return a ? renderJoyoGrade(+a) : renderJoyo();
   if (page === 'deck' && deckById[a]) return renderDeck(deckById[a]);
   if (page === 'list' && deckById[a]) return renderList(deckById[a]);
   if (page === 'study') return startStudy(a, b, parts[3]);
@@ -632,7 +634,15 @@ function renderDecks() {
       <div class="due"><b>${learned}</b>/${d.cards.length}</div>
     </button>`;
   }).join('');
-  h(`<p class="muted">종류별로 모든 카드를 보거나 자유롭게 연습할 수 있어요. 숫자는 외운 카드 수예요.</p>${decks}`);
+  const jl = JOYO_DECKS.reduce((n, d) => n + d.cards.filter(c => isLearned(c.id)).length, 0);
+  const joyo = `<button class="deck" data-go="#/joyo">
+      <div class="badge">字</div>
+      <div class="info"><div class="name">일본 상용한자</div><div class="desc">학년별 2,136자 · 한국 한자와 비교 · 사용 빈도</div>
+        <div class="bar"><i style="width:${Math.round(jl / JOYO.length * 100)}%"></i></div></div>
+      <div class="due"><b>${jl}</b>/${JOYO.length}</div>
+    </button>`;
+  h(`<p class="muted">종류별로 모든 카드를 보거나 자유롭게 연습할 수 있어요. 숫자는 외운 카드 수예요.</p>${decks}
+    <div class="group-title" style="margin:18px 0 8px">한자 사전</div>${joyo}`);
   bindGo();
 }
 function renderDeck(deck) {
@@ -666,6 +676,118 @@ function renderList(deck) {
   bindSay();
 }
 
+// ---------- 일본 상용한자 ----------
+const FREQ = [
+  { name: '거의 안 쓰임', cls: 'f0' }, { name: '종종 쓰임', cls: 'f1' },
+  { name: '자주 쓰임', cls: 'f2' }, { name: '매우 자주 쓰임', cls: 'f3' },
+];
+let joyoFilter = -1;   // -1 = 전체, 0~3 = 사용 빈도
+let joyoFilterGrade = 0;
+let joyoQuery = '';
+function freqBadge(l) { return `<span class="fq ${FREQ[l].cls}">${FREQ[l].name}</span>`; }
+// 한 글자 비교: 왼쪽 일본 / 오른쪽 한국
+function joyoItem(k) {
+  const [jp, kr, hun, on, kun, grade, lvl, note] = k;
+  const s = cs('jy:' + jp);
+  const same = kr === jp;
+  const st = !s ? '' : s.box >= 3 ? '<span class="lv">외움</span>' : '<span class="lv">학습 중</span>';
+  return `<div class="kj" data-id="jy:${esc(jp)}">
+    <div class="kj-pair">
+      <div class="kj-ch"><b class="jp">${esc(jp)}</b><small>일본</small></div>
+      <div class="kj-eq">${same ? '=' : '≠'}</div>
+      <div class="kj-ch ${same ? '' : 'diff'}">${kr === '—' ? '<b class="kr none">없음</b>' : `<b class="kr ${kr.length > 1 ? 'multi' : ''}">${esc(kr)}</b>`}<small>한국</small></div>
+      <div class="kj-hun">${esc(hun)}${st}</div>
+    </div>
+    <div class="kj-rd">
+      ${on ? `<div><i>음독</i><span class="jp">${esc(on)}</span></div>` : ''}
+      ${kun ? `<div><i>훈독</i><span class="jp">${esc(kun)}</span></div>` : ''}
+    </div>
+    <div class="kj-ft">${freqBadge(lvl)}<span class="muted">${JOYO_GRADES[grade - 1]}</span></div>
+    ${note ? `<small class="kj-note">${esc(note)}</small>` : ''}
+  </div>`;
+}
+// 찾기: 한자 / 한국 음(한 글자) 또는 훈 / 음독·훈독 (히라가나로 쳐도 음독을 찾아요)
+function joyoMatch(k, q) {
+  const [jp, kr, hun, on, kun] = k;
+  if (jp === q || kr.includes(q)) return true;
+  if (/^[가-힣]+$/.test(q)) {
+    const sounds = hun.split(/\s*·\s*/).map(x => x.trim().split(' ').pop());
+    return q.length === 1 ? sounds.includes(q) : hun.includes(q);
+  }
+  if (/^[ぁ-ヺー]+$/.test(q)) {
+    const kata = q.replace(/[ぁ-ゖ]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60));
+    const rd = (on + '、' + kun).replace(/[〔〕]/g, '').split('、');
+    return rd.some(r => r === kata || r === q || r.split('·')[0] === q || r.replace('·', '') === q);
+  }
+  return false;
+}
+function bindJoyoSay() {
+  app.querySelectorAll('.kj').forEach(el => el.onclick = () => { const c = cardById[el.dataset.id]; if (c) speak(c.speak); });
+}
+function renderJoyo() {
+  setTop('일본 상용한자', true, null);
+  const grades = JOYO_DECKS.map((d, i) => {
+    const learned = d.cards.filter(c => isLearned(c.id)).length;
+    return `<button class="deck" data-go="#/joyo/${i + 1}">
+      <div class="badge">${i < 6 ? i + 1 : '中'}</div>
+      <div class="info"><div class="name">${JOYO_GRADES[i]}</div><div class="desc">${d.cards.length}자</div>
+        <div class="bar"><i style="width:${Math.round(learned / d.cards.length * 100)}%"></i></div></div>
+      <div class="due"><b>${learned}</b>/${d.cards.length}</div>
+    </button>`;
+  }).join('');
+  const cnt = [0, 0, 0, 0]; JOYO.forEach(k => cnt[k[6]]++);
+  h(`<div class="panel">
+      <p style="margin:0 0 6px">일본 학교에서 배우는 <b>상용한자 2,136자</b>예요. 초등학교 1~6학년 1,026자, 중학교 이상 1,110자예요.</p>
+      <p class="muted" style="margin:0">왼쪽은 일본 한자, 오른쪽은 한국에서 쓰는 한자예요. 모양이 같아도 함께 보여 줘요.</p>
+      <div class="fq-legend">${[3, 2, 1, 0].map(l => `<span>${freqBadge(l)}<small>${cnt[l]}</small></span>`).join('')}</div>
+    </div>
+    <input class="search" id="q" type="search" placeholder="한자, 한국 음(예: 학), 읽기(예: がく)로 찾기" value="${esc(joyoQuery)}" autocomplete="off">
+    <div id="res"></div>
+    <div id="grades">${grades}</div>
+    <details class="panel fold"><summary><span><b>보는 법 · 자료 출처</b></span></summary>
+      <p class="muted"><b>음독</b>은 가타카나, <b>훈독</b>은 히라가나로 적었어요. 「·」 뒤는 오쿠리가나(뒤에 붙는 히라가나), 〔 〕는 특별한 단어에만 쓰는 읽기예요.</p>
+      <p class="muted"><b>사용 빈도</b>는 일본 신문에서 많이 쓰인 순위(KANJIDIC2)로 나눴어요. 1~500위 매우 자주, 501~1000위 자주, 1001~2000위 종종, 그 밖은 거의 안 쓰임이에요. 신문 기준이라 일상 대화와 조금 다를 수 있어요.</p>
+      <p class="muted"><b>한국 훈음</b>은 교육부 「한문 교육용 기초 한자 1800」의 대표 훈음을 먼저 썼어요. 1800자에 없는 글자는 위키낱말사전의 한자 풀이를 썼어요.</p>
+      <p class="muted">출처: 일본어 위키백과 「常用漢字一覧」(문화청 상용한자표 2010), KANJIDIC2(EDRDG), 한국어 위키낱말사전 (모두 CC BY-SA 4.0), libhangul hanja.txt (BSD, © 2005,2006 Choe Hwanjin). 이 한자 자료는 CC BY-SA 4.0으로 공개돼요.</p>
+    </details>`);
+  bindGo();
+  const q = document.getElementById('q'), res = document.getElementById('res'), gr = document.getElementById('grades');
+  const run = () => {
+    joyoQuery = q.value.trim();
+    if (!joyoQuery) { res.innerHTML = ''; gr.hidden = false; return; }
+    const hits = JOYO.filter(k => joyoMatch(k, joyoQuery));
+    gr.hidden = true;
+    res.innerHTML = hits.length
+      ? `<p class="muted">${hits.length}자 찾았어요${hits.length > 100 ? ' (앞 100자만 보여요)' : ''}</p><div class="panel tight">${hits.slice(0, 100).map(joyoItem).join('')}</div>`
+      : '<p class="muted">찾는 한자가 없어요.</p>';
+    bindJoyoSay();
+  };
+  q.oninput = run;
+  if (joyoQuery) run();
+}
+function renderJoyoGrade(g) {
+  const d = JOYO_DECKS[g - 1];
+  if (!d) return go('#/joyo');
+  setTop(JOYO_GRADES[g - 1] + ' 한자', true, null);
+  if (joyoFilterGrade !== g) { joyoFilter = -1; joyoFilterGrade = g; } // 다른 학년으로 가면 필터 초기화
+  const all = JOYO.filter(k => k[5] === g);
+  const list = joyoFilter < 0 ? all : all.filter(k => k[6] === joyoFilter);
+  const due = d.cards.filter(c => isDue(c.id)).length;
+  const seen = d.cards.filter(c => cs(c.id)).length;
+  const fresh = Math.min(20, d.cards.length - seen);
+  const chip = (v, label) => `<button class="fchip ${joyoFilter === v ? 'on' : ''}" data-f="${v}">${label}</button>`;
+  h(`<div class="panel joyo-act">
+      ${due ? `<button class="btn primary" data-go="#/study/deck/${d.id}">복습하기 (${due}장)</button>` : ''}
+      ${fresh ? `<button class="btn" data-go="#/study/deck/${d.id}/new">새 한자 카드로 공부 (${fresh}장)</button>` : '<p class="muted" style="margin:0">이 학년 한자를 모두 한 번씩 공부했어요.</p>'}
+      ${seen ? `<button class="btn" data-go="#/study/deck/${d.id}/seen">공부한 한자 랜덤 연습</button>` : ''}
+    </div>
+    <div class="fchips">${chip(-1, '전체 ' + all.length)}${[3, 2, 1, 0].map(l => chip(l, FREQ[l].name + ' ' + all.filter(k => k[6] === l).length)).join('')}</div>
+    <p class="muted">항목을 누르면 읽는 법을 들려줘요.</p>
+    <div class="panel tight">${list.map(joyoItem).join('') || '<p class="muted">해당하는 한자가 없어요.</p>'}</div>`);
+  bindGo(); bindJoyoSay();
+  app.querySelectorAll('.fchip').forEach(b => b.onclick = () => { joyoFilter = +b.dataset.f; renderJoyoGrade(g); });
+}
+
 // ---------- 공부 ----------
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 const byId = ids => ids.map(id => cardById[id]).filter(Boolean);
@@ -687,6 +809,7 @@ function startStudy(kind, arg, extra) {
   if (kind === 'deck' && deckById[arg]) {
     const d = deckById[arg];
     if (extra === 'free') return renderStudy({ title: d.name + ' 연습', queue: shuffle(d.cards.slice()).slice(0, 20), record: false });
+    if (extra === 'new') return renderStudy({ title: d.name + ' 새 카드', queue: d.cards.filter(c => !cs(c.id)).slice(0, 20), record: true });
     if (extra === 'seen') return renderStudy({ title: d.name + ' 연습', queue: shuffle(d.cards.filter(c => cs(c.id))).slice(0, 20), record: true });
     return renderStudy({ title: d.name + ' 복습', queue: shuffle(d.cards.filter(c => isDue(c.id))), record: true });
   }
@@ -839,9 +962,10 @@ function renderStudy(opt) {
 }
 
 // 가나 카드는 글자를 익히는 게 목적이라 항상 일본어가 앞면
+// 상용한자 카드도 글자 자체를 익히는 게 목적이라 항상 한자가 앞면
 function isReverse(c) {
   const d = deckOfCard[c.id];
-  return state.settings.direction === 'ko' && !(d && (d.id === 'hira' || d.id === 'kata'));
+  return state.settings.direction === 'ko' && !(d && (d.id === 'hira' || d.id === 'kata' || d.joyo));
 }
 
 function nextLabel(c) {
