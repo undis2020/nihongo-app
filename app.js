@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.8.2';
+const APP_VERSION = '0.8.3';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
