@@ -360,3 +360,5 @@ body.has-tabs .toast { bottom: calc(90px + env(safe-area-inset-bottom)); }
 .kj-ft .muted { font-size: 12px; }
 .kj-note { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
 .joyo-act > :first-child { margin-top: 0; }
+.miclog { margin-top: 6px; font-size: 12px; color: var(--muted); text-align: center; }
+.miclog pre { text-align: left; }

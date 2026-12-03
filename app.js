@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.8.2';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -200,25 +200,22 @@ function listenDuration(c) {
   return Math.round(Math.min(12, Math.max(3, 2 + morae * 0.4)) * 10) / 10;
 }
 
-async function listen(targets, onResult, seconds) {
+function listen(targets, onResult, seconds) {
   const maxMs = (seconds || 10) * 1000;
   if (!Recognition) return false;
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
   if (mediaRec && mediaRec.state === 'recording') mediaRec.stop();
   const seq = ++listenSeq;
 
-  // 이전 인식이 아직 안 끝났으면 완전히 끝날 때까지 기다려요 (연속으로 켜면 두 번째부터 안 되는 문제 방지)
-  if (recognizer && recognizing) {
-    const old = recognizer;
-    await new Promise(res => {
-      const t = setTimeout(res, 700);
-      old.addEventListener('end', () => { clearTimeout(t); res(); }, { once: true });
-      try { old.abort(); } catch (e) { clearTimeout(t); res(); }
-    });
+  // 이전 인식이 아직 남아 있으면 연결을 끊고 바로 멈춰요.
+  // (기다렸다가 시작하면 아이폰이 '버튼을 눌러서 시작한 것'으로 보지 않아 두 번째부터 안 들리는 문제가 생겨요)
+  const old = recognizer && recognizing ? recognizer : null;
+  if (old) {
+    old.onresult = old.onerror = old.onend = old.onstart = null;
+    try { old.abort(); } catch (e) {}
     recognizing = false;
+    dlog('이전 인식 정리');
   }
-  if (seq !== listenSeq) return true;
-
   const goal = targets.map(normalize).filter(Boolean);
   const matches = cands => cands.some(a => {
     const n = normalize(a);
@@ -272,8 +269,19 @@ async function listen(targets, onResult, seconds) {
       if (r === recognizer) recognizing = false;
       finish(text ? { text, ok: matches([text, ...alts]) } : { error: 'no-speech', message: REC_ERRORS['no-speech'] });
     };
-    r.start();
+    // 마이크가 실제로 소리를 받는지 알 수 있도록 단계별로 기록해요
+    const t0 = Date.now(), ms = () => ((Date.now() - t0) / 1000).toFixed(1) + '초';
+    r.onaudiostart = () => dlog('마이크 켜짐 ' + ms());
+    r.onsoundstart = () => dlog('소리 감지 ' + ms());
+    r.onspeechstart = () => dlog('말소리 감지 ' + ms());
+    r.onaudioend = () => dlog('마이크 꺼짐 ' + ms());
+    try { r.start(); }
+    catch (err) {
+      dlog('인식 시작 오류: ' + err.name + ' → 다시 시도');
+      setTimeout(() => { try { r.start(); } catch (e2) { dlog('재시도 실패: ' + e2.name); finish({ error: 'start', message: '음성 인식을 시작하지 못했어요. 다시 눌러 주세요' }); } }, 300);
+    }
     recognizing = true;
+    dlog('인식 요청 #' + seq);
     // 시작 신호가 안 오는 경우를 대비한 안전장치
     maxTimer = setTimeout(() => { try { r.stop(); } catch (e) {} }, maxMs + 2000);
   } catch (e) {
@@ -887,6 +895,7 @@ function renderStudy(opt) {
       </div>
       <div class="mictime" id="mictime" hidden><i></i></div>
       <div class="heard" id="heard"></div>
+      <details class="miclog" id="miclog" hidden><summary>마이크 기록 보기 (문제가 있으면 캡처해서 보내 주세요)</summary><pre class="diag"></pre></details>
       ${flipped ? `<div class="rate">
         <button class="r0" data-g="0">모름<small>오늘 다시</small></button>
         <button class="r1" data-g="1">애매<small>내일</small></button>
@@ -924,9 +933,10 @@ function renderStudy(opt) {
         if (r.interim) { heard.textContent = '… ' + r.interim; return; }
         bar.hidden = true;
         mic.classList.remove('on'); mic.textContent = '🎤 말해보기';
-        if (r.error) { heard.className = 'heard ng'; heard.textContent = r.message; return; }
+        if (r.error) { heard.className = 'heard ng'; heard.textContent = r.message; showMicLog(); return; }
         heard.className = 'heard ' + (r.ok ? 'ok' : 'ng');
         heard.textContent = (r.ok ? '✓ 좋아요! ' : '들린 말: ') + r.text;
+        if (!r.ok) showMicLog();
       }, secs);
     };
     const rec = document.getElementById('rec'), play = document.getElementById('play');
@@ -960,6 +970,13 @@ function renderStudy(opt) {
     return;
   }
   next();
+}
+
+function showMicLog() {
+  const d = document.getElementById('miclog');
+  if (!d) return;
+  d.hidden = false;
+  d.querySelector('pre').textContent = diagLog.slice(-14).join('\n');
 }
 
 // 가나 카드는 글자를 익히는 게 목적이라 항상 일본어가 앞면
