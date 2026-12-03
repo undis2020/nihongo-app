@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '0.8';
+const APP_VERSION = '0.8.1';
 
 // ================= 저장 =================
 const STORE_KEY = 'nihongo-app-v1';
@@ -641,8 +641,9 @@ function renderDecks() {
         <div class="bar"><i style="width:${Math.round(jl / JOYO.length * 100)}%"></i></div></div>
       <div class="due"><b>${jl}</b>/${JOYO.length}</div>
     </button>`;
-  h(`<p class="muted">종류별로 모든 카드를 보거나 자유롭게 연습할 수 있어요. 숫자는 외운 카드 수예요.</p>${decks}
-    <div class="group-title" style="margin:18px 0 8px">한자 사전</div>${joyo}`);
+  h(`<p class="muted">종류별로 모든 카드를 보거나 자유롭게 연습할 수 있어요. 숫자는 외운 카드 수예요.</p>
+    <div class="group-title" style="margin:6px 0 8px">한자 사전 · 새로 생겼어요</div>${joyo}
+    <div class="group-title" style="margin:18px 0 8px">공부 카드</div>${decks}`);
   bindGo();
 }
 function renderDeck(deck) {
